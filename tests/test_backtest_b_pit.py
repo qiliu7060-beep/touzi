@@ -282,17 +282,17 @@ class Execution(unittest.TestCase):
 
 
 class PortfolioIntegration(unittest.TestCase):
-    def run_b(self, raw):
+    def run_b(self, raw, code="000001"):
         cfg = load_config()
         cfg.general["start_date"] = "2022-06-01"
         cfg.backtest["min_stocks_per_period"] = 1
         cfg.backtest["cost_rate"] = 0.0
         dates = pd.bdate_range("2022-06-01", "2023-07-04")
         benchmark = prices(dates, [100]*len(dates))
-        meta = pd.DataFrame([{"code": "000001", "name": "样本", "industry": "未知"}])
+        meta = pd.DataFrame([{"code": code, "name": "样本", "industry": "未知"}])
         universes = {t: meta for t in pd.to_datetime(["2022-06-30", "2022-09-30", "2022-12-30", "2023-03-31"])}
         return backtest_portfolio(cfg, top_n=1, historical_universes=universes,
-                                  archived_raws={"000001": raw}, benchmark=benchmark)
+                                  archived_raws={code: raw}, benchmark=benchmark)
 
     def test_no_archive_no_published_performance_and_audit_is_retained(self):
         raw = archive()
@@ -309,6 +309,23 @@ class PortfolioIntegration(unittest.TestCase):
         self.assertTrue((result["trades"].date > result["trades"].signal_date).all())
         self.assertAlmostEqual(result["metrics"]["超额"]["累计超额%"], 0)
         self.assertTrue(result["audit"].eligible.all())
+
+    def test_deducted_version_evidence_does_not_enter_production_backtest_b(self):
+        baseline = self.run_b(archive(), code="601088")
+        with_evidence = archive()
+        with_evidence["statements"] = {
+            "deducted_parent": pd.DataFrame([{
+                "code": "601088", "report_date": "2021-12-31", "value_status": "ok",
+                "fetched_at": "2026-12-08T14:20:24+08:00", "amount_exact": "50036000000",
+            }]),
+        }
+        with patch("touzi.data.deducted_profit_versions.audited_deducted_as_of",
+                   side_effect=AssertionError("the audit lookup must stay outside production scoring")) as lookup:
+            actual = self.run_b(with_evidence, code="601088")
+        lookup.assert_not_called()
+        for key in ("audit", "periods", "trades", "daily"):
+            pd.testing.assert_frame_equal(actual[key], baseline[key])
+        self.assertEqual(actual["metrics"], baseline["metrics"])
 
     def test_price_truncation_stops_and_retains_score_and_price_audits(self):
         raw = archive()
