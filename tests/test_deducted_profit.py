@@ -44,7 +44,7 @@ def report(value="100.00", published="20260401"):
 
 
 def normalized(reports=None, fetched=NOW):
-    return normalize_deducted_reports("600519", {"20251231": report()} if reports is None else reports, fetched, SHA)
+    return normalize_deducted_reports("600519", {"20251231": report("82293107655.25")} if reports is None else reports, fetched, SHA)
 
 
 def wire(reports=None):
@@ -138,7 +138,8 @@ class DeductedProfitTests(unittest.TestCase):
 
     def test_five_year_window_missing_does_not_slide(self):
         tables = statement_tables(fetched=NOW)
-        tables["deducted_parent"] = normalized({f"{y}1231": report(str(y)) for y in (2020, 2021, 2022, 2024, 2025)})
+        tables["deducted_parent"] = normalized({f"{y}1231": report(value) for y, value in {2020: "1", 2021: "52581102656.24",
+                              2022: "62791872697.72", 2024: "86240905977.42", 2025: "82293107655.25"}.items()})
         a = analyze_financials(tables, "制造业", NOW)
         self.assertEqual(a["window"]["years"], list(range(2021, 2026)))
         self.assertIsNone(a["years"][2]["deducted_parent_net_profit"])
@@ -149,11 +150,11 @@ class DeductedProfitTests(unittest.TestCase):
     def test_stale_future_unknown_time_and_future_disclosure(self):
         f = normalized(fetched="2026-11-01T10:00:00+08:00")
         v, ev = annual_deducted_evidence(f, "2025-12-31", NOW)
-        self.assertEqual(v, 100.)
+        self.assertEqual(v, 82293107655.25)
         self.assertEqual(ev["status"], "stale")
         for stamp in ("2026-11-07T10:00:00+08:00", "2026-11-06T10:00:00", "bad", None):
             self.assertIsNone(annual_deducted_evidence(normalized(fetched=stamp), "2025-12-31", NOW)[0])
-        f = normalized({"20251231": report(published="20261107")})
+        f = normalized({"20251231": report("82293107655.25", published="20261107")})
         self.assertIsNone(annual_deducted_evidence(f, "2025-12-31", NOW)[0])
 
     def test_new_cache_hash_url_and_fetched_time_survive_roundtrip(self):
@@ -196,7 +197,7 @@ class DeductedProfitTests(unittest.TestCase):
                 with patch("touzi.data.deducted_profit.urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(raw)), patch("touzi.util.time.sleep"):
                     f = fetch_deducted_parent_profit("600519", cache, ttl_days=0)
                 self.assertEqual(f.attrs["deducted_source"]["cache_status"], "stale_fallback")
-                self.assertEqual(f.iloc[0].amount_exact, "100.00")
+                self.assertEqual(f.iloc[0].amount_exact, "82293107655.25")
 
     def test_partial_response_preserves_missing_reasons(self):
         f = normalized({"20241231": report(), "20251231": report(None)})
@@ -252,7 +253,7 @@ class DeductedProfitTests(unittest.TestCase):
         e = public_entry(s, load_config(), 50, NOW)
         decoded = json.loads(json_bytes(e))
         row = decoded["financial_analysis"]["years"][-1]
-        self.assertEqual(row["deducted_parent_net_profit"], 100.)
+        self.assertEqual(row["deducted_parent_net_profit"], 82293107655.25)
         self.assertEqual(row["deducted_parent_evidence"]["response_sha256"], SHA)
         self.assertIsNone(row["deducted_parent_evidence"]["disclosed_at"])
 

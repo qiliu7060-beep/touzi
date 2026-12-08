@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from ..util import LOG, cached_fetch
+from .deducted_profit_versions import display_version
 from .stock import plain_code, to_tx_symbol
 
 SOURCE = "sina-finance-key-indicators"
@@ -165,5 +166,9 @@ def annual_deducted_evidence(frame, report_date, now, ttl_days=1):
         return None, {**evidence, "reason": "amount_missing_or_invalid"}
     stale = (now - fetched > pd.Timedelta(days=ttl_days)
              or metadata.get("cache_status") == "stale_fallback")
-    return float(value), {**evidence, "status": "stale" if stale else "ok",
-                          "reason": "stale_source" if stale else "ok"}
+    selected, version = display_version(evidence.get("code"), report_date, value, now)
+    evidence.update(version, supplier_cache_stale=stale)
+    if selected is None:
+        return None, evidence
+    return float(selected), {**evidence, "status": "stale" if stale else "ok",
+                             "reason": "stale_source" if stale else "ok"}

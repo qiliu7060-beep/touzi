@@ -2560,8 +2560,24 @@ function createMacroEnvironment(doc, options) {
         var sourceNote = '';
         if (key === 'deducted_parent_net_profit' && r.deducted_parent_evidence) {
           var de = r.deducted_parent_evidence;
-          sourceNote = '<br><span class="small muted">' + esc(de.status === 'ok' ? '新浪关键指标 NPCUT' : de.status === 'stale' ? '旧缓存/已过期 · 新浪 NPCUT' : '缺失 · ' + (de.reason || '来源待核验'))
-            + '<br>获取：' + esc(de.fetched_at || '未知') + '<br>供应商公告日：' + esc(de.supplier_disclosed_date || '未知')
+          var version = de.display_version;
+          var labels = {original: '原披露', restated: '已核验追溯调整', matched_document: '与核验公告一致'};
+          var reasons = {unrecognized_amount_version: '供应商金额与已核验版本均不一致', version_unverified: '年度版本待核验'};
+          sourceNote = '<br><span class="small muted">' + esc(version ? (labels[version.version] || '公告版本待核验')
+            : de.status === 'missing' ? '缺失 · ' + (reasons[de.reason] || de.reason || '来源待核验')
+            : de.status === 'stale' ? '旧缓存/已过期 · 新浪 NPCUT · 版本待核验' : '新浪关键指标 NPCUT · 版本待核验');
+          if (version) {
+            var documentURL = String(version.document_url || '');
+            var locator = '公告 ' + version.document_date + ' · PDF 第 ' + version.pdf_page + ' 页';
+            sourceNote += '<br>' + (/^https:\/\/(?:static\.cninfo\.com\.cn|www\.vanke\.com)\//.test(documentURL)
+              ? '<a href="' + esc(documentURL) + '#page=' + esc(version.pdf_page) + '">' + esc(locator) + '</a>' : esc(locator));
+            if (de.supplier_cache_stale) sourceNote += '<br>新浪缓存已过期';
+          }
+          if (de.amount_exact != null) {
+            sourceNote += '<br>新浪 NPCUT 原值：' + esc(de.amount_exact) + ' 元'
+              + (de.supplier_version === 'original' ? '（调整前）' : '');
+          }
+          sourceNote += '<br>获取：' + esc(de.fetched_at || '未知') + '<br>供应商公告日：' + esc(de.supplier_disclosed_date || '未知')
             + '（未独立核验）</span>';
         }
         html += '<td>' + financialNumber(r[key], 1e-8) + (key === 'net_profit' && r[key] < 0 ? '（亏损）' : '') + sourceNote + '</td>';
