@@ -261,6 +261,144 @@
     ]
   },
   {
+    "code": "601088",
+    "report_date": "2021-12-31",
+    "versions": [
+      {
+        "version": "original",
+        "amount_yuan": "50036000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2022-03-26/1212687181.PDF",
+        "pdf_page": 7,
+        "document_sha256": "d5d3e92f6749f052a0daef9a2d000109cc4b4d9e47e8729e0f98d74a8ba82b30",
+        "document_date": "2022-03-26",
+        "document_original_unit": "CNY million"
+      },
+      {
+        "version": "restated",
+        "amount_yuan": "49851000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2023-03-25/1216223000.PDF",
+        "pdf_page": 7,
+        "document_sha256": "10eec7dee0b418ea817fd4e9cc955aef8ce269a741928e60c7f313927a836a17",
+        "document_date": "2023-03-25",
+        "document_original_unit": "CNY million"
+      },
+      {
+        "version": "restated",
+        "amount_yuan": "49875000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2024-03-23/1219390021.PDF",
+        "pdf_page": 7,
+        "document_sha256": "451aaacb1779c2572807a0f25985d8c18db355c2b40f3eef0a673210c9820bf9",
+        "document_date": "2024-03-23",
+        "document_original_unit": "CNY million"
+      }
+    ]
+  },
+  {
+    "code": "601088",
+    "report_date": "2022-12-31",
+    "versions": [
+      {
+        "version": "original",
+        "amount_yuan": "70337000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2023-03-25/1216223000.PDF",
+        "pdf_page": 7,
+        "document_sha256": "10eec7dee0b418ea817fd4e9cc955aef8ce269a741928e60c7f313927a836a17",
+        "document_date": "2023-03-25",
+        "document_original_unit": "CNY million"
+      },
+      {
+        "version": "restated",
+        "amount_yuan": "70359000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2024-03-23/1219390021.PDF",
+        "pdf_page": 7,
+        "document_sha256": "451aaacb1779c2572807a0f25985d8c18db355c2b40f3eef0a673210c9820bf9",
+        "document_date": "2024-03-23",
+        "document_original_unit": "CNY million"
+      }
+    ]
+  },
+  {
+    "code": "601318",
+    "report_date": "2022-12-31",
+    "versions": [
+      {
+        "version": "original",
+        "amount_yuan": "84163000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2023-03-16/1216129509.PDF",
+        "pdf_page": 4,
+        "document_sha256": "ee569f934770c21e4751b363df691dac2f8f43f4910ab37f4c46b44bae457235",
+        "document_date": "2023-03-16",
+        "document_original_unit": "CNY million"
+      },
+      {
+        "version": "restated",
+        "amount_yuan": "111397000000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2024-03-22/1219376077.PDF",
+        "pdf_page": 4,
+        "document_sha256": "3e7e2358a026296587bb17d20d66849418b993736291fe75990d923dada4b752",
+        "document_date": "2024-03-22",
+        "document_original_unit": "CNY million"
+      }
+    ]
+  },
+  {
+    "code": "601766",
+    "report_date": "2023-12-31",
+    "versions": [
+      {
+        "version": "original",
+        "amount_yuan": "9106318000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2024-03-29/1219444646.PDF",
+        "pdf_page": 7,
+        "document_sha256": "cb16a7d7ff7645bde8fd1d730c63cb8943492b73644ad9ebe8ecfe42f8946b22",
+        "document_date": "2024-03-29",
+        "document_original_unit": "CNY thousand"
+      },
+      {
+        "version": "restated",
+        "amount_yuan": "9106801000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2026-03-28/1225048095.PDF",
+        "pdf_page": 7,
+        "document_sha256": "d9f9509cf74f8ced9d68fb2c7c241a75eb162d97114369e7d0fe37fb6fba2870",
+        "document_date": "2026-03-28",
+        "document_original_unit": "CNY thousand"
+      }
+    ],
+    "corroboration": {
+      "version": "original",
+      "amount_yuan": "9106318000",
+      "document_url": "https://static.cninfo.com.cn/finalpage/2025-03-29/1222949482.PDF",
+      "pdf_page": 7,
+      "document_sha256": "3b7b07beca5f9bb854589ea7fcb82ad7e34847f93b62cec0dfa31946815fbd63",
+      "document_date": "2025-03-29",
+      "document_original_unit": "CNY thousand"
+    }
+  },
+  {
+    "code": "601766",
+    "report_date": "2024-12-31",
+    "versions": [
+      {
+        "version": "original",
+        "amount_yuan": "10142815000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2025-03-29/1222949482.PDF",
+        "pdf_page": 7,
+        "document_sha256": "3b7b07beca5f9bb854589ea7fcb82ad7e34847f93b62cec0dfa31946815fbd63",
+        "document_date": "2025-03-29",
+        "document_original_unit": "CNY thousand"
+      },
+      {
+        "version": "restated",
+        "amount_yuan": "10143061000",
+        "document_url": "https://static.cninfo.com.cn/finalpage/2026-03-28/1225048095.PDF",
+        "pdf_page": 7,
+        "document_sha256": "d9f9509cf74f8ced9d68fb2c7c241a75eb162d97114369e7d0fe37fb6fba2870",
+        "document_date": "2026-03-28",
+        "document_original_unit": "CNY thousand"
+      }
+    ]
+  },
+  {
     "code": "603195",
     "report_date": "2021-12-31",
     "versions": [

@@ -140,6 +140,51 @@ class RealDeductedTrialTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "time zone"):
             audited_deducted_as_of("600519", "2021-12-31", datetime(2024, 4, 4))
 
+    def test_expanded_announcements_are_visible_only_from_their_own_cutoffs(self):
+        chains = {
+            ("601088", "2021-12-31"): (
+                ("2022-03-27", "50036000000", 7),
+                ("2023-03-26", "49851000000", 7),
+                ("2024-03-24", "49875000000", 7),
+            ),
+            ("601088", "2022-12-31"): (
+                ("2023-03-26", "70337000000", 7),
+                ("2024-03-24", "70359000000", 7),
+            ),
+            ("601318", "2022-12-31"): (
+                ("2023-03-17", "84163000000", 4),
+                ("2024-03-23", "111397000000", 4),
+            ),
+            ("601766", "2023-12-31"): (
+                ("2024-03-30", "9106318000", 7),
+                ("2026-03-29", "9106801000", 7),
+            ),
+            ("601766", "2024-12-31"): (
+                ("2025-03-30", "10142815000", 7),
+                ("2026-03-29", "10143061000", 7),
+            ),
+        }
+        for (code, report_date), chain in chains.items():
+            previous = (None, None)
+            for index, (day, amount_yuan, page) in enumerate(chain):
+                cutoff = datetime.fromisoformat(f"{day}T00:00:00+08:00")
+                with self.subTest(code=code, report_date=report_date, cutoff=day):
+                    self.assertEqual(
+                        audited_deducted_as_of(code, report_date, cutoff - timedelta(microseconds=1)), previous,
+                    )
+                    value, evidence = selected = audited_deducted_as_of(code, report_date, cutoff)
+                    self.assertEqual(value, Decimal(amount_yuan))
+                    self.assertEqual(evidence["version"], "restated" if index else "original")
+                    self.assertEqual(evidence["available_from"], cutoff.isoformat())
+                    self.assertEqual(evidence["document_date"], (cutoff - timedelta(days=1)).date().isoformat())
+                    self.assertEqual(evidence["pdf_page"], page)
+                    self.assertRegex(evidence["document_sha256"], r"^[0-9a-f]{64}$")
+                    self.assertIsNone(evidence["disclosed_at"])
+                    previous = selected
+        # A fiscal year present in the expanded sample is still unavailable
+        # for historical lookups if it was not added to the evidence table.
+        self.assertEqual(audited_deducted_as_of("601318", "2021-12-31", cutoff), (None, None))
+
     def test_real_response_cache_roundtrip_and_decisions_do_not_change(self):
         cfg=load_config()
         now="2026-11-06T22:00:00+08:00"
