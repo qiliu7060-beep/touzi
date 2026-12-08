@@ -1,5 +1,6 @@
 """Complete saved HTTP bytes, never live requests. Known version drift must block."""
 import copy
+from datetime import datetime, timedelta
 from decimal import Decimal
 import gzip
 import hashlib
@@ -17,7 +18,10 @@ from scripts.validate_deducted_profit_trial import validate_bundle, validate_cap
 from financial_fixtures import statement_tables
 from test_buy_decision import stock
 from touzi.config import load_config
-from touzi.data.deducted_profit import fetch_deducted_parent_profit
+from touzi.data.deducted_profit import (
+    annual_deducted_evidence, fetch_deducted_parent_profit, normalize_deducted_reports,
+)
+from touzi.data.deducted_profit_versions import audited_deducted_as_of
 from touzi.data.financial import analyze_financials
 from touzi.plans import decide, evaluate_buy, evaluate_sell
 from touzi.signals.quality import score_quality
@@ -79,6 +83,63 @@ class RealDeductedTrialTests(unittest.TestCase):
         self.assertEqual(Decimal(bank["actual_yuan"]),Decimal("150007")*1000000)
         self.assertEqual(Decimal(loss["actual_yuan"]),Decimal("-85917363120.34"))
 
+    def test_display_replays_all_twenty_values_and_preserves_exact_supplier_evidence(self):
+        for meta in MANIFEST["attempts"]:
+            raw, meta = capture(meta["code"])
+            code = meta["code"]
+            reports = json.loads(raw)["result"]["data"]["report_list"]
+            frame = normalize_deducted_reports(code, reports, meta["completed_at"], meta["sha256"], meta["url"])
+            for item in (b for b in BENCHMARKS if b["code"] == code):
+                date = f'{item["year"]}-12-31'
+                with self.subTest(code=code, date=date):
+                    value, evidence = annual_deducted_evidence(frame, date, "2026-11-06T22:00:00+08:00")
+                    self.assertEqual(value, float(item["reference_yuan"]))
+                    self.assertEqual(Decimal(evidence["display_version"]["amount_yuan"]), Decimal(item["reference_yuan"]))
+                    self.assertEqual(Decimal(evidence["amount_exact"]), Decimal(item.get("known_prior_yuan", item["reference_yuan"])))
+                    self.assertEqual(evidence["response_sha256"], meta["sha256"])
+                    self.assertEqual(evidence["source_url"], meta["url"])
+                    self.assertIsNone(evidence["disclosed_at"])
+                    self.assertFalse(evidence["point_in_time_eligible"])
+                    if "known_prior_yuan" in item:
+                        self.assertEqual(evidence["supplier_version"], "original")
+                        self.assertEqual(evidence["display_version"]["version"], "restated")
+                        self.assertEqual(len(evidence["verified_versions"]), 2)
+                    else:
+                        self.assertEqual(evidence["supplier_version"], "matched_document")
+                    frame_unknown = frame.copy()
+                    frame_unknown.loc[frame_unknown.report_date.eq(date), "amount_exact"] = "1.01"
+                    missing, unknown = annual_deducted_evidence(frame_unknown, date, "2026-11-06T22:00:00+08:00")
+                    self.assertIsNone(missing)
+                    self.assertEqual(unknown["reason"], "unrecognized_amount_version")
+                    self.assertEqual(unknown["amount_exact"], "1.01")
+
+    def test_original_and_restated_have_separate_conservative_historical_cutoffs(self):
+        cutoffs = {
+            ("600519", 2021): ("2022-04-01", "2024-04-04"),
+            ("600519", 2022): ("2023-04-01", "2024-04-04"),
+            ("603195", 2021): ("2022-04-13", "2024-04-27"),
+            ("603195", 2022): ("2023-04-29", "2024-04-27"),
+            ("000002", 2022): ("2023-04-01", "2024-03-29"),
+        }
+        for item in (b for b in BENCHMARKS if "known_prior_yuan" in b):
+            code, year = item["code"], item["year"]
+            date = f"{year}-12-31"
+            original, revised = [datetime.fromisoformat(day + "T00:00:00+08:00") for day in cutoffs[(code, year)]]
+            before = timedelta(microseconds=1)
+            with self.subTest(code=code, year=year):
+                self.assertEqual(audited_deducted_as_of(code, date, original - before), (None, None))
+                for signal_at in (original, revised - before):
+                    value, evidence = audited_deducted_as_of(code, date, signal_at)
+                    self.assertEqual(value, Decimal(item["known_prior_yuan"]))
+                    self.assertEqual(evidence["version"], "original")
+                value, evidence = audited_deducted_as_of(code, date, revised)
+                self.assertEqual(value, Decimal(item["reference_yuan"]))
+                self.assertEqual(evidence["available_from"], revised.isoformat())
+                self.assertIsNone(evidence["disclosed_at"])
+        self.assertEqual(audited_deducted_as_of("600036", "2025-12-31", revised), (None, None))
+        with self.assertRaisesRegex(ValueError, "time zone"):
+            audited_deducted_as_of("600519", "2021-12-31", datetime(2024, 4, 4))
+
     def test_real_response_cache_roundtrip_and_decisions_do_not_change(self):
         cfg=load_config()
         now="2026-11-06T22:00:00+08:00"
@@ -93,13 +154,18 @@ class RealDeductedTrialTests(unittest.TestCase):
             raw,meta=capture(meta["code"])
             with tempfile.TemporaryDirectory() as d, patch("touzi.data.deducted_profit.urllib.request.urlopen",return_value=io.BytesIO(raw)) as net:
                 cache=Cache(d)
-                frame=fetch_deducted_parent_profit(meta["code"],cache)
+                with patch("touzi.data.deducted_profit.datetime", wraps=datetime) as clock:
+                    clock.now.return_value = datetime.fromisoformat(meta["completed_at"])
+                    frame=fetch_deducted_parent_profit(meta["code"],cache)
                 self.assertEqual(net.call_count,1)
                 self.assertEqual(frame.iloc[0].response_sha256,meta["sha256"])
                 with patch("touzi.data.deducted_profit.urllib.request.urlopen",side_effect=AssertionError("cache must hit")):
                     cached=fetch_deducted_parent_profit(meta["code"],cache)
                 self.assertEqual(cached.attrs["deducted_source"]["cache_status"],"hit")
                 tables=copy.deepcopy(base);tables["deducted_parent"]=cached
+                analysis = analyze_financials(tables, "制造业", now)
+                self.assertTrue(any(row["deducted_parent_evidence"].get("display_version")
+                                    for row in analysis["years"]))
                 self.assertEqual(decisions(tables),baseline)
 
 

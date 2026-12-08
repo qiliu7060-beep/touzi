@@ -199,8 +199,8 @@ def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
     statuses = [debt_status, capex_status, annual_status, cumulative_status]
     status = "missing" if not any(frames.values()) else "stale" if "stale" in statuses else "ok" if all(s in ("ok", "not_applicable", "invalid") for s in statuses) else "partial"
     notes = ["低资本开支只是财务竞争力线索，不证明持续竞争优势。",
-             "扣非归母净利润独立来自新浪关键指标NPCUT，仅供展示；缺失不以归母或合并净利润替代。",
-             "扣非年度序列未保证最新追溯调整，接口公告日期尚未独立核验，不用于历史时点回测。"]
+             "扣非归母净利润以已核验公告版本展示，并保留新浪NPCUT原值；版本待核验时保留缺失。",
+             "扣非公告版本核验按财年记录；供应商公告日未独立核验。"]
     if debt_exempt:
         notes.append("行业债务项不适用，不参与计分或预警。")
     if financial:

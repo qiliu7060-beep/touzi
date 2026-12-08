@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/deducted-profit-validation.yml'
       - 'touzi/data/deducted_profit.py'
+      - 'touzi/data/deducted_profit_versions.*'
+      - 'scripts/static/app.js'
+      - 'tests/test_deducted_profit_ui.cjs'
       - 'touzi/data/financial.py'
       - 'touzi/util.py'
       - 'scripts/validate_deducted_profit_trial.py'
@@ -15,6 +18,9 @@ on:
     paths:
       - '.github/workflows/deducted-profit-validation.yml'
       - 'touzi/data/deducted_profit.py'
+      - 'touzi/data/deducted_profit_versions.*'
+      - 'scripts/static/app.js'
+      - 'tests/test_deducted_profit_ui.cjs'
       - 'touzi/data/financial.py'
       - 'touzi/util.py'
       - 'scripts/validate_deducted_profit_trial.py'

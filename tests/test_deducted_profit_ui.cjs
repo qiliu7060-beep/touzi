@@ -27,3 +27,13 @@ assert.match(financialHTML(entry), /0\.00<br><span class="small muted">新浪关
 delete row.deducted_parent_evidence;
 assert.doesNotThrow(() => financialHTML(entry));
 console.log('Deducted profit renderer checks passed');
+row.deducted_parent_net_profit = 52556464900.24;
+row.deducted_parent_evidence = {status: 'ok', supplier_version: 'original', amount_exact: '52581102656.24',
+  display_version: {version: 'restated', document_date: '2024-04-03', pdf_page: 5,
+    document_url: 'https://static.cninfo.com.cn/finalpage/2024-04-03/1219506510.PDF'}};
+html = financialHTML(entry);
+assert.match(html, /已核验追溯调整/);
+assert.match(html, /1219506510\.PDF#page=5/);
+assert.match(html, /52581102656\.24 元（调整前）/);
+row.deducted_parent_evidence.display_version.document_url = 'javascript:alert(1)';
+assert.ok(!financialHTML(entry).includes('javascript:alert'));
