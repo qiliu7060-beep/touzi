@@ -149,14 +149,14 @@ export function computeEntry(model: Model, input: LiveInput, quote: Quote) {
 export function quoteFresh(quote: Quote, now: number, calendar?: unknown): 'trading' | 'break' | 'closed' | null {
   if (calendar !== undefined) return calendarQuoteFresh(quote, now, calendar) as 'trading' | 'break' | 'closed' | null;
   const stamp = Date.parse(quote.quote_ts), age = now - stamp;
-  if (!Number.isFinite(stamp) || age < -60000 || quote.price <= 0) return null;
+  if (!Number.isFinite(stamp) || age < -60000 || !finite(quote.price) || quote.price <= 0) return null;
   const local = new Date(now + 28800000), q = new Date(stamp + 28800000);
   const date = local.toISOString().slice(0, 10), qdate = q.toISOString().slice(0, 10);
   const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
   const qm = q.getUTCHours() * 60 + q.getUTCMinutes(), day = local.getUTCDay();
   if (date === qdate && day >= 1 && day <= 5) {
     if ((minute >= 570 && minute < 690) || (minute >= 780 && minute < 900)) return age <= 120000 ? 'trading' : null;
-    if (minute >= 690 && minute < 780) return qm >= 688 && qm <= 690 ? 'break' : null;
+    if (minute >= 690 && minute < 780) return qm >= 688 && qm < 780 ? 'break' : null;
     if (minute >= 900) return qm >= 900 ? 'closed' : null;
   }
   // 不伪造交易日历：只允许前一自然日收盘，节假日旧报价停止核验。

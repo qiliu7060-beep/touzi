@@ -12,6 +12,14 @@ const cases = [
   ['2026-10-26T09:33:01','2026-10-26T09:30:00',null],
   ['2026-10-26T11:45:00','2026-10-26T11:29:00','break'],
   ['2026-10-26T11:45:00','2026-10-26T11:27:59',null],
+  ['2026-11-26T12:55:00','2026-11-26T12:05:00','break'],
+  ['2026-11-26T12:55:00','2026-11-26T11:28:00','break'],
+  ['2026-11-26T12:55:00','2026-11-26T12:56:00','break'],
+  ['2026-11-26T12:55:00','2026-11-26T12:56:01',null],
+  ['2026-11-26T12:55:00','2026-11-25T12:05:00',null],
+  ['2026-11-26T12:59:59','2026-11-26T13:00:00',null],
+  ['2026-11-26T13:00:00','2026-11-26T12:05:00',null],
+  ['2026-11-26T13:00:00','2026-11-26T12:58:00','trading'],
   ['2026-10-26T15:15:00','2026-10-26T15:00:00','closed'],
   ['2026-10-26T15:15:00','2026-10-26T14:59:59',null],
   ['2026-10-07T12:00:00','2026-09-30T16:15:00','closed'],
@@ -24,6 +32,9 @@ const cases = [
 ];
 for (const [now, quote, expected] of cases) {
   assert.equal(calendarQuoteFresh({price:10,quote_ts:quote+'+08:00'},stamp(now),MARKET_CALENDAR),expected,now+' / '+quote);
+}
+for (const price of [0, -1, Infinity, NaN]) {
+  assert.equal(calendarQuoteFresh({price,quote_ts:'2026-11-26T12:05:00+08:00'},stamp('2026-11-26T12:55:00'),MARKET_CALENDAR),null);
 }
 assert.equal(marketClock(stamp('2026-10-25T12:00:00'),{...MARKET_CALENDAR,version:'invented'}),null);
 const built = stamp('2026-10-23T23:51:22'), quote = '2026-10-23T16:15:00+08:00';

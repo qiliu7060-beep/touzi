@@ -237,6 +237,57 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None):
             "score_date": day.isoformat(), "eligible": len(codes)}
 
 
+def prepare_scheduled(folder, created_at, schedule, now=None, previous=None):
+    """保留名义目标与漏更记录，仅恢复仍处于真实收盘窗口的新目标。"""
+    observed = now if now is not None else datetime.now(TZ)
+    if observed.tzinfo is None:
+        raise ValueError("调度核验时刻必须注明时区")
+    original = scheduled_target(created_at, schedule)
+    created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    if created > observed + timedelta(minutes=1):
+        raise ValueError("运行创建时间在未来")
+    state = trading_day(original)
+    if state is None:
+        raise ValueError(f"目标日期 {original} 不在核验交易日历内")
+    # 公告休市本来无需生成评分，不将休市误记为漏更。
+    if not state:
+        return prepare(folder, now=now, previous=previous, target_day=original)
+    previous = prior_manifest() if previous is None else previous
+    original_covered = snapshot_covers(previous, original, observed)
+    selected = original
+    try:
+        recovery_window(original, observed)
+    except ValueError:
+        latest = close_target(observed)
+        if latest is None:
+            raise
+        if latest > original:
+            if snapshot_covers(previous, latest, observed):
+                selected = latest
+            else:
+                try:
+                    # 盘中不能抓昨日截面；原目标已发布则只做幂等确认。
+                    recovery_window(latest, observed)
+                except ValueError:
+                    if not original_covered:
+                        raise
+                else:
+                    selected = latest
+        elif not original_covered:
+            raise
+    missed = selected != original and not original_covered
+    if missed:
+        message = f"原目标 {original} 收盘漏更且已过窗；仅尝试恢复 {selected}，不补造原日期评分"
+        print("::warning::" + message)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write(message + "\n")
+    result = prepare(folder, now=now, previous=previous if previous is not None else {}, target_day=selected)
+    result.update(original_score_date=original.isoformat(), recovered_target=selected != original,
+                  missed_score_dates=[original.isoformat()] if missed else [])
+    return result
+
+
 def worker(folder, code, output):
     diagnostic = DiagnosticRecorder(Path(output).with_suffix(".diagnostics.json"))
     started = time.monotonic()
@@ -366,7 +417,8 @@ def main():
     if args.command == "prepare":
         target = scheduled_target(args.created_at, args.schedule) if args.schedule else None
         try:
-            value = prepare(args.folder, target_day=target)
+            value = (prepare_scheduled(args.folder, args.created_at, args.schedule) if args.schedule
+                     else prepare(args.folder))
             if value.get("status") == "outside_window":
                 raise ValueError(value["reason"])
         except Exception as exc:

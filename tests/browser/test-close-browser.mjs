@@ -24,6 +24,11 @@ class TextNode {
 }
 class Element {
   constructor(tag, attrs = {}) { this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = { ...attrs }; this.childNodes = []; this.style = {}; this.listeners = {}; this.checked = false; this._value = ''; }
+  get classList() {
+    return { add: (...names) => { this.className = [...new Set(this.className.split(' ').filter(Boolean).concat(names))].join(' '); },
+      remove: (...names) => { this.className = this.className.split(' ').filter(name => !names.includes(name)).join(' '); },
+      contains: name => this.className.split(' ').includes(name) };
+  }
   get children() { return this.childNodes.filter(node => node.nodeType === 1); }
   get firstChild() { return this.childNodes[0] || null; }
   get id() { return this.attrs.id || ''; } set id(value) { this.attrs.id = value; }
@@ -126,7 +131,13 @@ function harness(file) {
   const location = { pathname: '/live/pick.html' };
   const context = { module: { exports: {} }, window: { __SITE__: { entries: {} }, location }, location, document,
     Date: Clock, TextDecoder, TextEncoder, AbortSignal, crypto: webcrypto, fetch, setTimeout() {}, clearTimeout() {}, localStorage: { getItem() { return null; }, setItem(key, value) { writes.push(JSON.parse(value)); } } };
-  runInNewContext(readFileSync(file, 'utf8'), context);
+  const instrumented = readFileSync(file, 'utf8').replace(/\}\)\(\);\s*$/, `
+    window.__quoteRecovery = {
+      seed(rows, quotes) { LEDGER = rows; QUOTES = quotes; renderLive(); },
+      quotes(value) { QUOTES = value; }, render: renderLive
+    };
+  })();`);
+  runInNewContext(instrumented, context);
   return { api: context.module.exports, context, doc: document, oldCard: card, requests, writes, parts, manifest,
     setNow(value) { now = value; }, setOffline(value) { offline = value; }, setCorrupt(value) { corrupt = value; }, setLocalMissing(value) { localMissing = value; } };
 }
@@ -252,4 +263,64 @@ for (const target of browserTestRuntimes(import.meta.url)) {
     assert.ok(!traversal.requests.some(url => url.includes('private.json')), '拒绝非法分片路径，不发出额外请求');
   }
   console.log(`${target.file}: fixed close scores, >600 full-pool pagination/search, drafts/nodes, failed-source retention and independent clock passed`);
+}
+
+// 真实收盘控制器回调必须立即重算已有报价，覆盖先到报价、先到评分及失败恢复。
+for (const target of browserTestRuntimes(import.meta.url)) {
+  const h = harness(target.file), api = h.context.window.__quoteRecovery;
+  const host = h.doc.querySelector('main').appendChild(new Element('section', { id: '__live' }));
+  const now = Date.parse('2026-10-26T12:55:00+08:00');
+  h.setNow(now);
+  const holding = { '代码':'000001', '名称':'测试持仓', '买入价':10, '股数':100 };
+  const quote = {code:'000001', price:10, pe_ttm:8, pb:1, quote_ts:'2026-10-26 12:05:00'};
+  api.seed([holding], {'000001':quote});
+  const oldHost = host;
+  assert.match(host.textContent,/无法评估/);
+  assert.equal(await h.api.loadCloseScores(true),true);
+  assert.match(host.textContent,/一切照旧/,'报价先到时，评分完成立即恢复动作，无需下一轮行情');
+  assert.match(host.textContent,/评分日期：2026-10-23/);
+  assert.match(host.textContent,/行情源时间：2026-10-26 12:05:00/);
+  assert.match(host.textContent,/午休最近报价，非新成交/);
+  assert.equal(host,oldHost);
+  const actionCell = host.querySelector('div[data-q="000001.decision_note"]');
+  assert.ok(actionCell,'具体诊断与源时间必须紧靠动作，不能只放最后一列');
+  assert.match(actionCell.textContent,/评分日期/);
+  for (const cost of [undefined,null,'',0,-1,NaN,Infinity]) {
+    const missingCost=h.api.oneRow({...holding,'买入价':cost},quote);
+    assert.equal(missingCost.action,'无法评估');
+    assert.equal(missingCost.mv,1000,'成本未知不影响已核验市值');
+    for (const key of ['buyPrice','costAmount','buyFee','costWithFees','pnl','pnl_pct','net_profit','net_profit_pct']) {
+      assert.equal(missingCost[key],null,`缺成本时${key}不能伪造为0或盈利`);
+    }
+    const summary=h.api.summarize([missingCost]);
+    assert.equal(summary['总成本(含费)'],null);
+    assert.equal(summary['总浮动盈亏'],null);
+    assert.equal(summary['总浮动盈亏%'],null);
+    assert.equal(summary['总市值'],1000);
+  }
+  const count = h.requests.length;
+  h.setOffline(true); await h.api.closeState.refresh([]);
+  assert.match(host.textContent,/无法评估/,'评分检查失败立即标待核验，不能继续显示正常动作');
+  assert.match(host.textContent,/历史结果/);
+  h.setOffline(false); await h.api.closeState.refresh([]);
+  assert.match(host.textContent,/一切照旧/,'来源恢复立即复用已有合法报价重算');
+  assert.ok(h.requests.slice(count).every(url=>!url.includes('qt.gtimg.cn')),'评分回调不另起行情请求');
+  h.setNow(Date.parse('2026-10-26T13:00:00+08:00'));
+  api.render();
+  assert.match(host.textContent,/无法评估/);
+  assert.match(host.textContent,/超过两分钟/);
+  assert.doesNotMatch(host.textContent,/没有现价/,'有价格但过期时必须说明时间原因');
+  const invalid = {...quote,code:'000002',price:7};
+  api.seed([holding],{'000001':invalid});
+  assert.match(host.textContent,/报价代码缺失或与持仓不一致/);
+  assert.match(host.textContent,/无法评估/);
+  const earlyScore = harness(target.file);
+  earlyScore.setNow(now);
+  const earlyHost=earlyScore.doc.querySelector('main').appendChild(new Element('section',{id:'__live'}));
+  earlyScore.context.window.__quoteRecovery.seed([holding],{});
+  assert.equal(await earlyScore.api.loadCloseScores(true),true);
+  assert.match(earlyHost.textContent,/尚未取得该股报价/);
+  earlyScore.context.window.__quoteRecovery.seed([holding],{'000001':quote});
+  assert.match(earlyHost.textContent,/一切照旧/,'评分先到时合法报价到达正常恢复');
+  console.log(`${target.file}: lunch source timestamp, immediate close recovery, precise action diagnostics and independent quote expiry passed`);
 }

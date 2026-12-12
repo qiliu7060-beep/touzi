@@ -62,12 +62,13 @@ function marketClock(now, calendar) {
 /** @param {{price:number,quote_ts:string}} quote @param {number} now @param {unknown} calendar */
 function calendarQuoteFresh(quote, now, calendar) {
   const clock = marketClock(now, calendar), stamp = Date.parse(quote.quote_ts);
-  if (!clock || !Number.isFinite(stamp) || !(quote.price > 0) || stamp > now + 60000) return null;
+  if (!clock || !Number.isFinite(stamp) || !Number.isFinite(quote.price) || !(quote.price > 0) || stamp > now + 60000) return null;
   const local = new Date(stamp + OFFSET_MS), day = local.toISOString().slice(0, 10);
   const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
   if (day !== clock.quoteDay || !tradingDay(day)) return null;
   if (clock.phase === 'trading') return now - stamp <= 120000 ? 'trading' : null;
-  if (clock.phase === 'break') return minute >= 688 && minute <= 690 ? 'break' : null;
+  // 午休期间源服务可能更新时间戳；只表示最近报价，不表示午休新成交。
+  if (clock.phase === 'break') return minute >= 688 && minute < 780 ? 'break' : null;
   return minute >= 900 && minute < 1080 ? 'closed' : null;
 }
 /** @param {number} built @param {string} quoteAt @param {unknown} calendar */
@@ -1170,6 +1171,11 @@ function createMacroEnvironment(doc, options) {
     }
     if (HAS_DOM) {
       renderCloseSelection(); renderPickFinancials(); renderFinancials(); refreshBuildState();
+      // 评分与报价异步到达；只用当前账户已加载的台账/报价重算，不另起网络链。
+      var payload = withSummary(buildPayload());
+      var signature = structSig(payload);
+      if (signature !== LAST_SIG) { LAST_SIG = signature; renderLive(); renderKpi(); }
+      apply(payload);
       renderStaticFinancialAlerts();
     }
   }
@@ -1351,6 +1357,40 @@ function createMacroEnvironment(doc, options) {
     return Date.parse(text.includes('T') ? text : text.replace(' ', 'T') + '+08:00');
   }
 
+  // 在动作旁保留真实来源时间；未知原因不能被笼统的“缺少现价”覆盖。
+  function quoteIssue(q, code, now, valid) {
+    if (valid) { return ''; }
+    if (!q) { return '尚未取得该股报价'; }
+    if (String(q.code || '') !== String(code)) { return '报价代码缺失或与持仓不一致'; }
+    if (!(num(q.price) > 0)) { return '报价价格缺失、非正或异常'; }
+    var at = sourceTime(q.quote_ts);
+    if (!isFinite(at)) { return '行情源时间缺失或格式异常'; }
+    if (at > now + 60000) { return '行情源时间超前超过一分钟'; }
+    var clock = SITE.trading_calendar !== undefined ? marketClock(now, SITE.trading_calendar) : null;
+    if (SITE.trading_calendar !== undefined && !clock) { return '交易日历无效或当前年份尚未核验'; }
+    var local = new Date(at + 28800000).toISOString();
+    if (clock && local.slice(0, 10) !== clock.quoteDay) { return '行情源日期不是当前所需交易日 ' + clock.quoteDay; }
+    if (clock && clock.phase === 'break') { return '午休报价源时间不在当天11:28至13:00之前'; }
+    if (now - at > 120000 && (!clock || clock.phase === 'trading')) { return '行情源时间已延迟超过两分钟'; }
+    return '报价未通过当前交易时段及源时间核验';
+  }
+  function publicScoreIssue() {
+    if (CLOSE && CLOSE.state.attempted) {
+      var message = CLOSE.state.snapshot ? '公开收盘评分更新延迟，当前仅为历史结果'
+        : '公开收盘评分尚未完成加载或来源不可用';
+      return message + (CLOSE.state.error ? '：' + CLOSE.state.error : '');
+    }
+    return '公开评分未通过来源及时间核验';
+  }
+  function decisionNote(decision, quote) {
+    var day = CLOSE.state.snapshot ? CLOSE.state.snapshot.score_date : SITE.as_of;
+    var clock = SITE.trading_calendar !== undefined ? marketClock(Date.now(), SITE.trading_calendar) : null;
+    return '评分日期：' + (day || '未知') + '；行情源时间：' + (quote && quote.quote_ts || '未知')
+      + (clock && clock.phase === 'break' ? '（午休最近报价，非新成交）' : '')
+      + (decision.triggers ? '；触发：' + decision.triggers : '')
+      + (decision.warn ? '；' + decision.warn : '');
+  }
+
   function publicScoreFresh(now) {
     if (CLOSE && CLOSE.state.attempted) { return CLOSE.isCurrent(); }
     if (SITE.trading_calendar !== undefined && !(typeof LIVE !== 'undefined' && LIVE.attempted)) {
@@ -1382,7 +1422,7 @@ function createMacroEnvironment(doc, options) {
     return true;
   }
 
-  // 估值必须来自同一只股票的可核验报价；交易中最多容忍十分钟延迟。
+  // 估值和个人成本条件必须来自同一只股票的可核验报价；交易中最多容忍两分钟延迟。
   // 非交易时段仅接受最近工作日收盘报价，节假日无法核验时保守标为未知。
   function valuationQuoteValid(quote, code, now) {
     if (SITE.trading_calendar !== undefined) {
@@ -1399,12 +1439,14 @@ function createMacroEnvironment(doc, options) {
     var local = new Date(now + 8 * 3600000), day = local.getUTCDay();
     var today = local.toISOString().slice(0, 10), time = local.toISOString().slice(11, 19);
     var qt = text.slice(11), date = text.slice(0, 10);
+    if (day >= 1 && day <= 5 && date === today && time >= '11:30:00' && time < '13:00:00') {
+      return qt >= '11:28:00' && qt < '13:00:00';
+    }
     if (qt < '09:25:00' || qt > '15:05:00'
       || (qt > '11:35:00' && qt < '13:00:00')) { return false; }
     if (day >= 1 && day <= 5 && time >= '09:30:00' && time < '15:10:00') {
       if (date !== today) { return false; }
-      if (time >= '11:30:00' && time < '13:00:00') { return qt >= '11:25:00'; }
-      return now - at <= 10 * 60000;
+      return now - at <= 120000;
     }
     if (day >= 1 && day <= 5 && time >= '15:10:00') {
       return date === today && qt >= '15:00:00';
@@ -1426,7 +1468,7 @@ function createMacroEnvironment(doc, options) {
       }));
     }
     var missing = !snap ? ['本轮没有该股公共评分数据']
-      : !fresh ? ['公开评分未通过最近一轮开盘/收盘行情核验']
+      : !fresh ? [publicScoreIssue()]
         : Array.isArray(snap.missing) ? snap.missing.slice() : ['公开评分未提供数据覆盖清单'];
     var code = String(h['代码'] || ''), history = (SITE.thr || {})[code];
     var now = Date.now(), validQuote = valuationQuoteValid(quote, code, now);
@@ -1457,7 +1499,7 @@ function createMacroEnvironment(doc, options) {
     });
     var price = num(quote && quote.price);
     var buy = Number(h['买入价']);
-    var hasPrice = isFinite(price) && price > 0 && (!CLOSE.state.snapshot || validQuote);
+    var hasPrice = isFinite(price) && price > 0 && validQuote;
     var hasCost = isFinite(buy) && buy > 0;
     if (hasPrice && hasCost) {
       var pnl = price / buy - 1;
@@ -1472,11 +1514,12 @@ function createMacroEnvironment(doc, options) {
           + (pnl * 100).toFixed(2) + '%）');
       }
     }
+    if (!hasPrice || !hasCost) {
+      if (!hasPrice) { missing.push(quoteIssue(quote, code, now, validQuote) + '，个人止损/止盈待核验'); }
+      if (!hasCost) { missing.push('缺少买入价，无法判断个人止损/止盈'); }
+    }
     if (exit.length) { return { action: '清仓', triggers: exit.join('；'), warn: warn.concat(missing).join('；') }; }
     if (reduce.length) { return { action: '减仓', triggers: reduce.join('；'), warn: warn.concat(missing).join('；') }; }
-    if (!hasPrice || !hasCost) {
-      missing.push(!hasPrice ? '没有现价，无法判断个人止损/止盈' : '缺少买入价，无法判断个人止损/止盈');
-    }
     if (missing.length) {
       return { action: '无法评估', triggers: '', warn: warn.concat(missing).join('；') };
     }
@@ -1486,9 +1529,10 @@ function createMacroEnvironment(doc, options) {
   /* --------------------------------------------------- 单笔：与 _one() 对齐 */
   function oneRow(h, quote) {
     var shares = Number(h['股数']) || 0;
-    var buy = Number(h['买入价']) || 0;
-    var costAmount = buy * shares;
-    var bf = buyFees(costAmount);
+    var buy = h['买入价'] == null || String(h['买入价']).trim() === '' ? NaN : Number(h['买入价']);
+    var hasCost = isFinite(buy) && buy > 0;
+    var costAmount = hasCost ? buy * shares : NaN;
+    var bf = hasCost ? buyFees(costAmount) : NaN;
     var costWithFees = costAmount + bf;
     var e = ENTRIES[String(h['代码'])] || {};
     var price = num(quote && quote.price);
@@ -1522,16 +1566,17 @@ function createMacroEnvironment(doc, options) {
       code: String(h['代码']),
       name: String(h['名称'] || e.name || ''),
       buyDate: h['买入日期'] || '',
-      buyPrice: isFinite(buy) ? buy : null,
+      buyPrice: hasCost ? buy : null,
       shares: hasShares ? shares : null,
-      costAmount: hasShares ? costAmount : null,
-      buyFee: hasShares ? bf : null,
-      costWithFees: hasShares ? costWithFees : null,
+      costAmount: hasShares && isFinite(costAmount) ? costAmount : null,
+      buyFee: hasShares && isFinite(bf) ? bf : null,
+      costWithFees: hasShares && isFinite(costWithFees) ? costWithFees : null,
       price: hasPrice ? price : null,
       mv: isFinite(mv) ? mv : null,
       pnl: isFinite(unreal) ? unreal : null,
       pnl_pct: isFinite(unrealPct) ? unrealPct : null,
       action: action || '无法评估',
+      decision_note: decisionNote(decision, quote),
       level: al[1],
       alert: al[0],
       sellPct: ratio > 0 ? Math.round(ratio * 1000) / 10 : 0,
@@ -1581,7 +1626,8 @@ function createMacroEnvironment(doc, options) {
       return [t, n];
     }
     var c = sum('costWithFees'), m = sum('mv');
-    var unreal = m[0] - c[0];
+    var completeCost = c[1] === m[1];
+    var unreal = completeCost ? m[0] - c[0] : NaN;
     var act = 0, watch = 0, na = 0;
     for (var i = 0; i < rows.length; i++) {
       if (rows[i].level === 'act') { act += 1; }
@@ -1592,10 +1638,10 @@ function createMacroEnvironment(doc, options) {
       '持仓只数': rows.length,
       '有现价只数': m[1],
       '无现价只数': rows.length - m[1],
-      '总成本(含费)': r2(c[0]),
+      '总成本(含费)': completeCost ? r2(c[0]) : null,
       '总市值': r2(m[0]),
       '总浮动盈亏': r2(unreal),
-      '总浮动盈亏%': c[0] > 0 ? r2(unreal / c[0] * 100) : null,
+      '总浮动盈亏%': completeCost && c[0] > 0 ? r2(unreal / c[0] * 100) : null,
       '需要动手': act, '留意': watch, '无法评估': na
     };
   }
@@ -1689,7 +1735,7 @@ function createMacroEnvironment(doc, options) {
       rows.push(r);
       holdings[r.code] = {
         price: r.price, mv: r.mv, pnl: r.pnl, pnl_pct: r.pnl_pct,
-        net_profit: r.net_profit, net_profit_pct: r.net_profit_pct
+        net_profit: r.net_profit, net_profit_pct: r.net_profit_pct, decision_note: r.decision_note
       };
     }
     var s = summarize(rows);
@@ -1871,7 +1917,8 @@ function createMacroEnvironment(doc, options) {
         + '<td class="num" data-q="' + esc(r.code) + '.mv" data-nd="2">' + dash(r.mv, 2) + '</td>'
         + '<td class="num ' + pcls + '" data-q="' + esc(r.code) + '.pnl" data-nd="2">' + dash(r.pnl, 2) + '</td>'
         + '<td class="num ' + pcls + '" data-q="' + esc(r.code) + '.pnl_pct" data-nd="2" data-suffix="%">' + dash(r.pnl_pct, 2) + '</td>'
-        + '<td><span class="pill ' + (TONE[r.action] || 'mid') + '">' + esc(r.action) + '</span></td>'
+        + '<td><span class="pill ' + (TONE[r.action] || 'mid') + '">' + esc(r.action) + '</span>'
+        + '<div class="small" style="min-width:220px;white-space:normal" data-kind="text" data-q="' + esc(r.code) + '.decision_note">' + esc(r.decision_note) + '</div></td>'
         + '<td class="num">' + dash(r.sellPct, 1) + '%</td>'
         + '<td class="num">' + r.sellShares + '</td>'
         + '<td class="num">' + dash(r.netIn, 2) + '</td>'

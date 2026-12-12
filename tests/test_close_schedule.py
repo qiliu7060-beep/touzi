@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from scripts.close_batch import (prepare, recovery_window, scheduled_target,
+from scripts.close_batch import (prepare, prepare_scheduled, recovery_window, scheduled_target,
                                  snapshot_covers, workflow_outcome)
 from touzi.close_snapshot import export_snapshot, public_entry
 from touzi.config import load_config
@@ -24,15 +24,17 @@ def instant(text):
     return datetime.fromisoformat(text).replace(tzinfo=TZ)
 
 
-def manifest():
+def manifest(day='2026-10-23'):
     cfg = load_config()
-    entry = public_entry(fixtures.CloseSnapshotTests().sample(), cfg, 50, QUOTE)
+    quote = day + 'T16:15:00+08:00'
+    built = day + 'T17:23:00+08:00'
+    entry = public_entry(fixtures.CloseSnapshotTests().sample(), cfg, 50, quote)
     counts = dict(market_total=1, eligible_total=1, attempted=1, scored=1, failed=0, excluded=0)
-    return export_snapshot({entry['code']: entry}, cfg, '2026-10-23', QUOTE, counts, BUILT)[0]
+    return export_snapshot({entry['code']: entry}, cfg, day, quote, counts, built)[0]
 
 
 class CloseScheduleTests(unittest.TestCase):
-    def freeze(self, now, quote='2026-10-29 15:05:00', target=date(2026, 10, 29), quotes=None):
+    def freeze(self, now, quote='2026-10-29 15:05:00', target=date(2026, 10, 29), quotes=None, scheduled=None):
         universe = pd.DataFrame([dict(code=f'{i:06d}', name=f'测试{i}', industry='制造业',
                                      price=10., pe_ttm=10., pb=1.) for i in range(10)])
         if quotes is None:
@@ -48,9 +50,125 @@ class CloseScheduleTests(unittest.TestCase):
                                 ('touzi.regime.build_macro_context', SimpleNamespace(macro_score=70.)),
                                 ('touzi.util.Cache', None)]:
                 stack.enter_context(patch(name, return_value=value))
-            result = prepare(folder, now=now, previous={}, target_day=target)
-            context = json.loads((Path(folder) / 'context.json').read_text()) if result['run'] else None
+            result = (prepare_scheduled(folder, *scheduled, now=now, previous={}) if scheduled
+                      else prepare(folder, now=now, previous={}, target_day=target))
+            context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8')) if result['run'] else None
             return result, context
+
+    def test_reported_dec11_delayed_compensation_recovers_dec11_not_dec10(self):
+        schedule = ('2026-12-11T10:56:34Z', '23 21 * * 1-5')
+        self.assertEqual(scheduled_target(*schedule), date(2026, 12, 10))
+        result, context = self.freeze(instant('2026-12-11T18:57:36'),
+                                     quote='2026-12-11 16:15:00', scheduled=schedule)
+        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['original_score_date'], '2026-12-10')
+        self.assertEqual(result['missed_score_dates'], ['2026-12-10'])
+        self.assertTrue(result['recovered_target'])
+        self.assertEqual(result['score_date'], '2026-12-11')
+        self.assertEqual(context['score_date'], '2026-12-11')
+        self.assertEqual(context['quote_at'], '2026-12-11T16:15:00+08:00')
+
+    def test_recovery_does_not_relabel_yesterdays_quote_as_today(self):
+        with self.assertRaisesRegex(ValueError, '真实收盘日期/时间覆盖不足'):
+            self.freeze(instant('2026-12-11T18:57:36'), quote='2026-12-10 16:15:00',
+                        scheduled=('2026-12-11T10:56:34Z', '23 21 * * 1-5'))
+
+    def test_recovery_intraday_still_refuses_before_network(self):
+        with patch('scripts.close_batch.prior_manifest', return_value={}), \
+             patch('scripts.close_batch.bound_http') as source:
+            with self.assertRaisesRegex(ValueError, '漏更'):
+                prepare_scheduled('unused', '2026-12-11T02:46:06Z', '23 21 * * 1-5',
+                                  now=instant('2026-12-11T10:47:00'))
+            source.assert_not_called()
+
+    def test_weekend_recovery_uses_latest_real_friday_close(self):
+        result, context = self.freeze(instant('2026-12-12T11:00:00'),
+            quote='2026-12-11 16:15:00', scheduled=('2026-12-11T10:56:34Z', '23 21 * * 1-5'))
+        self.assertEqual(result['score_date'], '2026-12-11')
+        self.assertEqual(context['quote_at'], '2026-12-11T16:15:00+08:00')
+
+    def test_current_target_idempotence_does_not_stop_at_already_published_old_target(self):
+        args = ('unused', '2026-12-11T10:56:34Z', '23 21 * * 1-5')
+        now = instant('2026-12-11T18:57:36')
+        with patch('scripts.close_batch.prepare', return_value={'run': True, 'status': 'ready'}) as freeze:
+            result = prepare_scheduled(*args, now=now, previous=manifest('2026-12-10'))
+            self.assertEqual(freeze.call_args.kwargs['target_day'], date(2026, 12, 11))
+            self.assertEqual(result['missed_score_dates'], [])
+        with patch('scripts.close_batch.bound_http') as network:
+            result = prepare_scheduled(*args, now=now, previous=manifest('2026-12-11'))
+            self.assertEqual(result['status'], 'already_published')
+            self.assertEqual(result['score_date'], '2026-12-11')
+            network.assert_not_called()
+
+    def test_scheduled_original_success_is_idempotent_at_next_open_and_intraday(self):
+        with patch('scripts.close_batch.bound_http') as network:
+            for now in ['2026-10-26T09:30:00', '2026-10-26T10:00:00']:
+                result = prepare_scheduled('unused', '2026-10-23T09:23:00Z', '23 9 * * 1-5',
+                                          now=instant(now), previous=manifest())
+                self.assertEqual(result['status'], 'already_published')
+                self.assertEqual(result['score_date'], '2026-10-23')
+                self.assertFalse(result['recovered_target'])
+            network.assert_not_called()
+
+    def test_newer_published_target_is_idempotent_even_when_its_window_has_closed(self):
+        with patch('scripts.close_batch.bound_http') as network:
+            result = prepare_scheduled('unused', '2026-10-22T09:23:00Z', '23 9 * * 1-5',
+                                      now=instant('2026-10-26T10:00:00'), previous=manifest())
+            self.assertEqual(result['status'], 'already_published')
+            self.assertEqual(result['score_date'], '2026-10-23')
+            self.assertTrue(result['recovered_target'])
+            network.assert_not_called()
+
+    def test_scheduled_current_target_preserves_original_successful_window(self):
+        with patch('scripts.close_batch.bound_http') as network:
+            result = prepare_scheduled('unused', '2026-12-11T09:23:00Z', '23 9 * * 1-5',
+                                      now=instant('2026-12-11T18:00:00'), previous=manifest('2026-12-11'))
+            self.assertEqual(result['status'], 'already_published')
+            self.assertFalse(result['recovered_target'])
+            self.assertEqual(result['missed_score_dates'], [])
+            network.assert_not_called()
+
+    def test_recovery_unknown_calendar_bad_schedule_and_future_created_fail(self):
+        with patch('scripts.close_batch.prior_manifest') as source:
+            for created, cron, now in [
+                ('2027-01-04T09:23:00Z', '23 9 * * 1-5', instant('2027-01-04T18:00:00')),
+                ('2026-12-11T09:23:00Z', 'bad-cron', instant('2026-12-11T18:00:00')),
+                ('2026-12-14T09:23:00Z', '23 9 * * 1-5', instant('2026-12-11T18:00:00')),
+                ('bad-time', '23 9 * * 1-5', instant('2026-12-11T18:00:00')),
+            ]:
+                with self.subTest(created=created), self.assertRaises(ValueError):
+                    prepare_scheduled('unused', created, cron, now=now)
+            source.assert_not_called()
+
+    def test_recovery_failure_keeps_original_miss_in_job_summary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            summary = str(Path(folder) / 'summary.txt')
+            with patch.dict('os.environ', {'GITHUB_STEP_SUMMARY': summary}), \
+                 patch('scripts.close_batch.prepare', side_effect=ValueError('data failed')):
+                with self.assertRaisesRegex(ValueError, 'data failed'):
+                    prepare_scheduled('unused', '2026-12-11T10:56:34Z', '23 21 * * 1-5',
+                                      now=instant('2026-12-11T18:57:36'), previous={})
+            text = Path(summary).read_text(encoding='utf-8')
+            self.assertIn('2026-12-10', text)
+            self.assertIn('收盘漏更', text)
+            self.assertIn('2026-12-11', text)
+
+    def test_cli_scheduled_prepare_uses_recovery_and_exports_actual_selected_day(self):
+        from scripts.close_batch import main
+        value = {'run': True, 'status': 'ready', 'score_date': '2026-12-11',
+                 'original_score_date': '2026-12-10', 'recovered_target': True,
+                 'missed_score_dates': ['2026-12-10'], 'matrix': {'include': [{'batch': 0}]}}
+        with tempfile.TemporaryDirectory() as folder:
+            output = str(Path(folder) / 'output.txt')
+            with patch('sys.argv', ['close_batch.py', 'prepare', '--created-at', '2026-12-11T10:56:34Z',
+                       '--schedule', '23 21 * * 1-5', '--github-output', output]), \
+                 patch('scripts.close_batch.prepare_scheduled', return_value=value) as recover:
+                main()
+            recover.assert_called_once_with('.close-input', '2026-12-11T10:56:34Z', '23 21 * * 1-5')
+            text = Path(output).read_text(encoding='utf-8')
+            self.assertIn('score_date=2026-12-11\n', text)
+            self.assertIn('run=true\n', text)
+            self.assertIn('status=ready\n', text)
 
     def test_both_reported_delayed_runs_target_oct29(self):
         self.assertEqual(scheduled_target('2026-10-29T16:17:01Z', '23 9 * * 1-5'), date(2026, 10, 29))

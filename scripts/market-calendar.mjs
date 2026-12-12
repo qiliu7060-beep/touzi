@@ -40,12 +40,13 @@ export function marketClock(now, calendar) {
 /** @param {{price:number,quote_ts:string}} quote @param {number} now @param {unknown} calendar */
 export function calendarQuoteFresh(quote, now, calendar) {
   const clock = marketClock(now, calendar), stamp = Date.parse(quote.quote_ts);
-  if (!clock || !Number.isFinite(stamp) || !(quote.price > 0) || stamp > now + 60000) return null;
+  if (!clock || !Number.isFinite(stamp) || !Number.isFinite(quote.price) || !(quote.price > 0) || stamp > now + 60000) return null;
   const local = new Date(stamp + OFFSET_MS), day = local.toISOString().slice(0, 10);
   const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
   if (day !== clock.quoteDay || !tradingDay(day)) return null;
   if (clock.phase === 'trading') return now - stamp <= 120000 ? 'trading' : null;
-  if (clock.phase === 'break') return minute >= 688 && minute <= 690 ? 'break' : null;
+  // 午休期间源服务可能更新时间戳；只表示最近报价，不表示午休新成交。
+  if (clock.phase === 'break') return minute >= 688 && minute < 780 ? 'break' : null;
   return minute >= 900 && minute < 1080 ? 'closed' : null;
 }
 /** @param {number} built @param {string} quoteAt @param {unknown} calendar */

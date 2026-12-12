@@ -46,7 +46,7 @@ def quote_state(quote, now):
     if clock["phase"] == "trading":
         return "trading" if now - quote <= timedelta(minutes=2) else None
     if clock["phase"] == "break":
-        return "break" if 688 <= minute <= 690 else None
+        return "break" if 688 <= minute < 780 else None
     return "closed" if 900 <= minute < 1080 else None
 
 

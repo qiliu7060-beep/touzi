@@ -176,6 +176,43 @@ if (cmp.summaries[0].returnPct > 0 && cmp.summaries[0].returnPct < 10) {
 } else { bad += 1; console.log('✗ 我的持仓曲线手续费异常'); }
 
 console.log('');
+// 缺成本不能以零成本产生虚假盈利；由同一Python Portfolio计算未知成本标准答案。
+const missingOracle = spawnSync(process.env.TOUZI_TEST_PYTHON || 'python', ['-c', `
+import json,sys
+from pathlib import Path
+sys.path[:0] = [str(Path.cwd() / 'vendor'), str(Path.cwd())]
+from touzi.config import load_config
+from touzi.portfolio import Portfolio,FeeModel
+ref=json.load(sys.stdin)
+pf=Portfolio(load_config(),fees=FeeModel(**ref['fees_key']))
+pf.plan=dict(pf.plan,reduce_ratio=ref['plan_reduce_ratio'])
+a={'代码':'000099','名称':'缺成本','买入日期':'2026-10-23','买入价':float('nan'),'股数':100,'成本金额':float('nan')}
+rows=[pf._one(a,{'现价':10,'建议动作':action,'触发的卖出条件':'公共风险' if action=='清仓' else ''}) for action in ('无法评估','清仓')]
+print(json.dumps({'rows':rows,'summaries':[pf._summarize([row]) for row in rows]},ensure_ascii=False,allow_nan=False))
+`], {input:JSON.stringify(ref),encoding:'utf8',cwd:path.join(__dirname,'..','..'),env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+if (missingOracle.status !== 0) throw new Error('缺成本Python标准答案失败：'+missingOracle.stderr);
+const missingExpected = JSON.parse(missingOracle.stdout);
+for (const [caseIndex, action] of ['无法评估','清仓'].entries()) {
+  window.__SITE__.entries['000099']={name:'缺成本',sell_snapshot:{exit:action==='清仓'?['公共风险']:[],reduce:[],warn:[],missing:[],missing_warn:[]}};
+  window.__SITE__.thr['000099']={source:'个股5年历史',as_of:'2026-10-23',
+    pe:{known:true,boundary:20,samples:21,percentile:.9},pb:{known:true,boundary:2,samples:21,percentile:.9}};
+  for (const cost of [undefined,null,'',0,-1,NaN,Infinity]) {
+    const row=engine.oneRow({'代码':'000099','买入价':cost,'股数':100},{code:'000099',price:10,pe_ttm:10,pb:1,quote_ts:'2026-10-23 10:00:00'});
+    const expected=missingExpected.rows[caseIndex], summary=engine.summarize([row]);
+    for (const [py,js] of MAP) {
+      checks++;
+      const want=expected[py],have=row[js];
+      if (want==null ? have!==null : typeof want==='number' ? Math.abs(want-have)>.011 || have===null : String(want)!==String(have)) {
+        bad++;console.log(`缺成本 ${action} ${py}: python=${want} js=${have}`);
+      }
+    }
+    for (const key of ['总成本(含费)','总市值','总浮动盈亏','总浮动盈亏%']) {
+      checks++;
+      if(summary[key]!==missingExpected.summaries[caseIndex][key]) {bad++;console.log(`缺成本汇总 ${key} 不一致`);}
+    }
+  }
+}
+console.log('✓ 缺成本Python/浏览器金额及汇总对照已执行');
 console.log(bad ? `对照失败：${bad}/${ref.cases.length} 个用例不一致（共 ${checks} 项检查）`
   : `对照通过：${ref.cases.length} 个用例、${checks} 项检查全部一致`);
 process.exit(bad ? 1 : 0);

@@ -6,7 +6,7 @@
 
 1. **读你的持仓台账** ``config/holdings.csv``（可以自己用 Excel 维护），
    算出浮动盈亏，并判断是否触发止损/止盈；
-2. 对**持仓股**输出 清仓/减仓/持有/加仓；
+2. 对**持仓股**输出 清仓/减仓/无法评估/持有/加仓；
 3. 对**未持仓但门槛接近**的股票输出 建仓/接近建仓/观望/回避，形成买入候选清单；
 4. 落盘到 ``output/tracking.csv``，并给看板一个显著章节。
 
@@ -141,7 +141,7 @@ def aggregate_holdings(df: pd.DataFrame) -> dict[str, dict[str, Any]]:
     只取第一笔会得出错误的盈亏。台账里想保留批号就多写几行，本函数负责合并。
 
     返回 ``{代码: {名称, 买入日期, 买入价, 股数, 成本金额, 备注, lots, 最早买入日, 最晚买入日}}``。
-    股数缺失或买入价非法的行会被跳过（它们算不出成本）。
+    缺少有效买入价时仍保留持仓身份，但整体成本与个人盈亏保持未知。
     """
     agg: dict[str, dict[str, Any]] = {}
     if df is None or len(df) == 0:
@@ -155,9 +155,8 @@ def aggregate_holdings(df: pd.DataFrame) -> dict[str, dict[str, Any]]:
         shares = pd.to_numeric(r.get("股数"), errors="coerce")
         price = float(price) if pd.notna(price) else float("nan")
         shares = float(shares) if pd.notna(shares) else 0.0
-        # 只有「买入价」是必需的：股数可以留空（那样只给买卖建议，不算金额盈亏）
-        if not np.isfinite(price):
-            continue
+        # 缺成本不能丢掉持仓身份；任一批次成本未知时，整体成本不能按零补齐。
+        known_price = bool(np.isfinite(price) and price > 0)
         if shares < 0:
             shares = 0.0
         d = r.get("买入日期")
@@ -166,10 +165,11 @@ def aggregate_holdings(df: pd.DataFrame) -> dict[str, dict[str, Any]]:
         a = agg.setdefault(code, {
             "代码": code, "名称": "", "买入日期": date, "买入价": float("nan"),
             "股数": 0.0, "成本金额": 0.0, "备注": "", "lots": 0,
-            "最早买入日": date, "最晚买入日": date, "_价格样本": [],
+            "最早买入日": date, "最晚买入日": date, "_价格样本": [], "_成本缺失": False,
         })
         a["股数"] += shares
-        a["成本金额"] += price * shares if shares else 0.0
+        a["成本金额"] += price * shares if known_price and shares else 0.0
+        a["_成本缺失"] = a["_成本缺失"] or not known_price
         a["lots"] += 1
         a["_价格样本"].append(price)
         if str(r.get("名称") or "").strip() and not a["名称"]:
@@ -181,7 +181,9 @@ def aggregate_holdings(df: pd.DataFrame) -> dict[str, dict[str, Any]]:
             a["最晚买入日"] = max(a["最晚买入日"] or date, date)
 
     for a in agg.values():
-        if a["股数"] > 0:
+        if a.pop("_成本缺失"):
+            a["买入价"] = a["成本金额"] = float("nan")
+        elif a["股数"] > 0:
             a["买入价"] = a["成本金额"] / a["股数"]
         else:
             # 只有价格、没有股数：取最后一笔的价格，仅供「卖出触发」判断用
@@ -211,8 +213,9 @@ class Tracker:
 
     def _holding_of(self, code: str) -> dict[str, Any] | None:
         a = self._holdings_agg().get(str(code))
-        if not a or not np.isfinite(a["买入价"]):
+        if not a:
             return None
+        # 缺成本仍是持仓；由决策层将个人止损止盈标为待核验。
         return {
             "代码": str(code),
             "名称": a["名称"],
@@ -244,6 +247,10 @@ class Tracker:
 
         holding = decision.holding
         warn = [c.label for c in decision.by_level("预警")]
+        unknown_sell = [c.label for c in decision.sell_checks
+                        if c.level in ("清仓", "减仓") and not c.known]
+        if holding and unknown_sell:
+            warn.append("卖出数据待核验：" + "；".join(unknown_sell))
         # 排名门槛默认关闭（buy_max_rank_pct=0）时不显示名次，否则「排名前 0%」会误导
         try:
             _rank_on = float((self.cfg.get("plan", {}) or {}).get("buy_max_rank_pct") or 0.0) > 0.0

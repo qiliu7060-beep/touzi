@@ -1053,7 +1053,7 @@ def render_track(track: pd.DataFrame | None, no: str = "六",
         return ""
     COLS = ["代码", "名称", "建议动作", "现价", "持仓成本", "浮动盈亏%",
             "PE_TTM", "PB", "股息率%", "PE历史分位", "PB历史分位", "PE×PB",
-            "总分", "宏观背景分", "未通过的门槛", "触发的卖出条件", "预警"]
+            "总分", "宏观背景分", "未通过的门槛", "触发的卖出条件", "预警", "理由"]
     counts = track["建议动作"].value_counts().to_dict()
     brief = "　".join(
         '<span class="pill {}">{} {}</span>'.format(
@@ -1062,6 +1062,7 @@ def render_track(track: pd.DataFrame | None, no: str = "六",
 
     act = track[track["建议动作"].isin(["清仓", "减仓", "加仓", "建仓", "接近建仓"])]
     hold = track[track["建议动作"] == "持有"]
+    unknown = track[track["建议动作"] == "无法评估"]
 
     parts = [
         f'<h2>{no}、个股买卖决策与跟踪</h2>',
@@ -1077,8 +1078,11 @@ def render_track(track: pd.DataFrame | None, no: str = "六",
         parts.append("<h3>需要动手的（买入候选 / 减仓 / 清仓）</h3>")
         parts.append(_plan_table(act, COLS))
     else:
-        parts.append('<p class="muted">本次没有「建仓 / 接近建仓 / 减仓 / 清仓」级别的标的——'
-                     "门槛较严时这是正常结果，说明当前估值下没有明显便宜的好公司。</p>")
+        parts.append('<p class="muted">本次没有已确认的「建仓 / 接近建仓 / 加仓 / 减仓 / 清仓」建议。'
+                     "这不代表所有条件均已核验，也不能据此判断市场没有便宜的公司。</p>")
+    if len(unknown):
+        parts.append(f"<h3>无法评估，关键数据待核验（{len(unknown)} 只）</h3>")
+        parts.append(_plan_table(unknown, COLS, max_rows=len(unknown)))
     if len(hold):
         parts.append(f"<h3>继续持有（{len(hold)} 只）</h3>")
         parts.append(_plan_table(hold, COLS, max_rows=30))

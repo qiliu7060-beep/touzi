@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/update-site.yml'
       - 'touzi/plans.py'
+      - 'touzi/portfolio.py'
+      - 'touzi/tracker.py'
       - 'touzi/report.py'
       - 'touzi/screener.py'
       - 'touzi/live_model.py'
@@ -45,6 +47,7 @@ on:
       - 'scripts/static/test_dom.cjs'
       - 'tests/test_buy_decision.py'
       - 'tests/test_sell_snapshot.py'
+      - 'tests/test_holding_decision.py'
       - 'tests/test_sell_decision.js'
       - 'tests/test_plan_rule_display.py'
       - 'tests/test_score_quote_freshness.py'
@@ -101,6 +104,7 @@ jobs:
         run: |
           python tests/test_buy_decision.py
           python tests/test_sell_snapshot.py
+          python tests/test_holding_decision.py
           python tests/test_plan_rule_display.py
           python tests/test_pick_financial.py
           python -m unittest tests.test_close_snapshot tests.test_close_batch

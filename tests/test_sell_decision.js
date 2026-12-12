@@ -97,9 +97,18 @@ for (const [now, stamp, expected] of [
   ['2026-10-24T02:00:00Z','2026-10-23 15:00:00',true], // 周末
   ['2026-10-26T01:00:00Z','2026-10-23 15:00:00',true], // 周一开盘前
   ['2026-10-26T02:00:00Z','2026-10-23 15:00:00',false],
-  ['2026-10-21T04:00:00Z','2026-10-21 12:00:00',false]
+  ['2026-10-21T04:00:00Z','2026-10-21 12:00:00',true]
 ]) {
   assert.equal(valuationQuoteValid({...q,quote_ts:stamp},'000001',Date.parse(now)),expected);
+}
+// 旧价格不能触发个人成本止损，即使未加载新的收盘快照。
+for (const extra of [{price:7,quote_ts:'2026-10-21 09:57:59'},
+  {price:7,quote_ts:'2026-10-20 15:00:00'}, {price:7,code:'000002'},
+  {price:26,quote_ts:'2026-10-21 09:57:59'}]) {
+  const result = decision(extra);
+  assert.equal(result.action,'无法评估');
+  assert.doesNotMatch(result.triggers,/相对买入价/);
+  assert.match(result.warn,/个人止损.*待核验/);
 }
 const fields = Array(88).fill(''); fields[2]='000001'; fields[3]='10'; fields[30]='20261021100000';
 fields[39]='20bad'; fields[46]='Infinity';

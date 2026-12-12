@@ -23,7 +23,7 @@
 * ``清仓`` → 建议卖出 **100%**；
 * ``减仓`` → 建议卖出 ``[plan] reduce_ratio``（默认 50%）；
 * 有 ``预警`` → 不卖，但在提醒里标出来；
-* 其余 → «继续持有，无动作»。
+* ``无法评估`` 或缺少动作 → 明确待核验，不解释为继续持有。
 
 「建议卖出股数」按 100 股向下取整（A 股卖出允许零股，所以不足一手时按实际股数给），
 并同时给出「卖出金额 / 卖出费用 / 到账金额 / 扣费后净盈利」。
@@ -280,6 +280,8 @@ class Portfolio:
         triggers = str((t or {}).get("触发的卖出条件") or "")
         failed = str((t or {}).get("未通过的门槛") or "")
         warn = str((t or {}).get("预警") or "")
+        if action == "无法评估" and not warn:
+            warn = str((t or {}).get("理由") or "")
         has_price = bool(np.isfinite(price) and price > 0)
         has_shares = shares > 0
 
@@ -316,16 +318,17 @@ class Portfolio:
             "买入日期": a["买入日期"],
             "买入价": round(float(a["买入价"]), 4) if np.isfinite(a["买入价"]) else None,
             "股数": int(shares) if has_shares else None,
-            "成本金额": round(cost_amount, 2) if has_shares else None,
-            "买入费用": round(buy_fees, 2) if has_shares else None,
-            "含费成本": round(cost_with_fees, 2) if has_shares else None,
-            "含费成本价": round(cost_with_fees / shares, 4) if has_shares else None,
+            "成本金额": round(cost_amount, 2) if has_shares and np.isfinite(cost_amount) else None,
+            "买入费用": round(buy_fees, 2) if has_shares and np.isfinite(buy_fees) else None,
+            "含费成本": round(cost_with_fees, 2) if has_shares and np.isfinite(cost_with_fees) else None,
+            "含费成本价": round(cost_with_fees / shares, 4) if has_shares and np.isfinite(cost_with_fees) else None,
             "现价": round(price, 3) if np.isfinite(price) else None,
             "市值": round(market_value, 2) if np.isfinite(market_value) else None,
             "浮动盈亏": round(unreal, 2) if np.isfinite(unreal) else None,
             "浮动盈亏%": round(unreal_pct, 2) if np.isfinite(unreal_pct) else None,
             "提醒": alert,
             "_level": level,
+            "_warn": warn,
             "建议动作": action or "无法评估",
             "建议卖出%": round(ratio * 100.0, 1) if ratio > 0 else 0.0,
             "建议卖出股数": sell_sh,
@@ -349,15 +352,18 @@ class Portfolio:
             money = f"。这部分扣费后净盈利 ¥{net_profit:,.2f}（{net_pct:+.2f}%）"
         if not has_price:
             return "没有现价（不在本次打分范围内，或已停牌），无法计算盈亏", "na"
+        if action == "无法评估" or not action:
+            return "无法评估：" + (warn or "关键卖出条件或持仓数据待核验"), "na"
         if not has_shares:
             return ("没填「股数」，只给买卖建议、不算金额。"
                     "想看到「卖多少股 / 净赚多少」，请在台账里补上股数。"), "watch"
+        pending = f"。留意：{warn}" if warn else ""
         if action == "清仓":
             return (f"🚨 **清仓**：卖出全部 {sell_sh} 股（100%）。触发："
-                    f"{triggers or '详见规则'}{money}"), "act"
+                    f"{triggers or '详见规则'}{pending}{money}"), "act"
         if action == "减仓":
             return (f"⚠️ **减仓 {ratio:.0%}**：卖出 {sell_sh} 股。触发："
-                    f"{triggers or '详见规则'}{money}"), "act"
+                    f"{triggers or '详见规则'}{pending}{money}"), "act"
         if action == "加仓":
             return "买入门槛全部通过、无卖出条件触发，且未到止损止盈——可考虑加仓", "watch"
         if warn:
@@ -372,21 +378,23 @@ class Portfolio:
         如果把成本算进总数，会出现「总浮动盈亏 -87%」这种吓人但无意义的数字。"""
 
         def _sum(key: str) -> tuple[float, int]:
-            vals = [r.get(key) for r in rows if r.get("市值") is not None]
+            vals = [r.get(key) for r in rows if np.isfinite(_fnum(r.get("市值")))]
             nums = [float(v) for v in vals if v is not None and np.isfinite(float(v))]
             return (float(sum(nums)), len(nums))
 
         tot_cost, n_cost = _sum("含费成本")
         tot_mv, n_mv = _sum("市值")
-        tot_unreal = tot_mv - tot_cost
+        # 有报价但成本缺失时，不能把未知成本补零后宣称总盈利。
+        complete_cost = n_cost == n_mv
+        tot_unreal = tot_mv - tot_cost if complete_cost else float("nan")
         return {
             "持仓只数": len(rows),
             "有现价只数": n_mv,
             "无现价只数": len(rows) - n_mv,
-            "总成本(含费)": round(tot_cost, 2),
+            "总成本(含费)": round(tot_cost, 2) if complete_cost else None,
             "总市值": round(tot_mv, 2),
-            "总浮动盈亏": round(tot_unreal, 2),
-            "总浮动盈亏%": round(tot_unreal / tot_cost * 100, 2) if tot_cost > 0 else None,
+            "总浮动盈亏": round(tot_unreal, 2) if complete_cost else None,
+            "总浮动盈亏%": round(tot_unreal / tot_cost * 100, 2) if complete_cost and tot_cost > 0 else None,
             "需要动手": sum(1 for r in rows if r.get("_level") == "act"),
             "留意": sum(1 for r in rows if r.get("_level") == "watch"),
             "无法评估": sum(1 for r in rows if r.get("_level") == "na"),
@@ -419,7 +427,7 @@ class Portfolio:
                 "买入日期": r.get("买入日期"),
                 "买入价": _fnum(r.get("买入价")),
                 "股数": _fnum(r.get("股数"), 0.0),
-                "成本金额": _fnum(r.get("成本金额"), 0.0),
+                "成本金额": _fnum(r.get("成本金额")),
                 "备注": r.get("备注"),
             }
             t = {
@@ -428,7 +436,7 @@ class Portfolio:
                 "建议动作": r.get("建议动作"),
                 "触发的卖出条件": r.get("触发的卖出条件"),
                 "未通过的门槛": r.get("未通过的门槛"),
-                "预警": r.get("预警"),
+                "预警": r.get("_warn") or r.get("预警"),
             }
             fresh = self._one(a, t)
             for k, v in fresh.items():

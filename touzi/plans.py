@@ -241,16 +241,35 @@ class PlanDecision:
         lines += ["    " + c.text() for c in self.buy_checks]
         trig = self.triggered
         lines.append(f"  卖出条件（{len(trig)} 条触发，任意一条即给建议）：")
+        unknown = [c for c in self.sell_checks if not c.known
+                   and (self.holding or c.key not in ("sell_stop_loss", "sell_take_profit"))]
         if trig:
             lines += ["    " + c.text() for c in trig]
-        else:
+        elif not unknown:
             lines.append("    ✔ 无触发")
+        else:
+            lines.append("    尚无已确认触发，仍有条件待核验")
+        lines += ["    " + c.text() for c in unknown]
         return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
 # 取值助手
 # ---------------------------------------------------------------------------
+
+
+def _holding_pnl(holding: dict[str, Any] | None, price: Any) -> float | None:
+    """个人盈亏仅在成本和现价均为有限正数时可核验。"""
+    if not holding:
+        return None
+    try:
+        cost, current = float(holding.get("买入价")), float(price)
+    except (TypeError, ValueError):
+        return None
+    if not (np.isfinite(cost) and cost > 0 and np.isfinite(current) and current > 0):
+        return None
+    pnl = current / cost - 1.0
+    return pnl if np.isfinite(pnl) else None
 
 
 def _is_nan(v: Any) -> bool:
@@ -515,15 +534,7 @@ def evaluate_sell(score, cfg, macro_score: float = float("nan"),
         np.isfinite(macro_score) and macro_score <= thr, REDUCE)
 
     # ---- 风控（需要持仓成本）
-    cost = None
-    if holding:
-        try:
-            cost = float(holding.get("买入价"))
-        except (TypeError, ValueError):
-            cost = None
-    pnl = None
-    if cost and price is not None and not _is_nan(price) and float(price) > 0:
-        pnl = float(price) / cost - 1.0
+    pnl = _holding_pnl(holding, price)
 
     thr = float(p["sell_stop_loss"])
     add("sell_stop_loss", f"相对成本浮亏 ≤ {thr:.0%}（风控止损）",
@@ -619,7 +630,7 @@ def decide(score, cfg, macro_score: float = float("nan"),
 
     动作取值：
 
-    * 已持仓 → ``清仓`` / ``减仓`` / ``持有`` / ``加仓``
+    * 已持仓 → ``清仓`` / ``减仓`` / ``无法评估`` / ``持有`` / ``加仓``
     * 未持仓 → ``建仓`` / ``接近建仓`` / ``观望`` / ``回避``
 
     ``接近建仓`` = 买入门槛只差 ``[plan] buy_near_miss`` 条以内（默认 1 条）。
@@ -638,16 +649,9 @@ def decide(score, cfg, macro_score: float = float("nan"),
     reduce_hits = [c for c in sell if c.hit and c.level == REDUCE]
     warn_hits = [c for c in sell if c.hit and c.level == WARN]
     buy_pass = all(c.hit for c in buy) if buy else False
+    unknown_sell = [c for c in sell if c.level in (EXIT, REDUCE) and not c.known]
 
-    cost = None
-    if holding:
-        try:
-            cost = float(holding.get("买入价"))
-        except (TypeError, ValueError):
-            cost = None
-    pnl = None
-    if cost and px is not None and not _is_nan(px) and float(px) > 0:
-        pnl = float(px) / cost - 1.0
+    pnl = _holding_pnl(holding, px)
 
     reasons: list[str] = []
     if holding:
@@ -657,6 +661,8 @@ def decide(score, cfg, macro_score: float = float("nan"),
         elif reduce_hits:
             action = "减仓"
             reasons.append("触发减仓条件：" + "；".join(c.label for c in reduce_hits))
+        elif unknown_sell:
+            action = "无法评估"
         elif buy_pass:
             action = "加仓"
             reasons.append("买入门槛全部通过，且无卖出条件触发，可继续加仓")
@@ -692,6 +698,9 @@ def decide(score, cfg, macro_score: float = float("nan"),
                 reasons.append(f"未通过 {len(missed)} 条门槛："
                                + "；".join(c.label for c in missed))
 
+    if holding and unknown_sell:
+        reasons.append("卖出数据待核验：" + "；".join(c.label for c in unknown_sell)
+                       + "；未核验不能视为未触发")
     for c in warn_hits:
         reasons.append(f"预警：{c.label}（实际 {_fmt(c.value)}）")
 
