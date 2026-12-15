@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +26,13 @@ from touzi.close_snapshot import (MAX_CODES, clean, close_target, export_snapsho
 from touzi.config import load_config
 from touzi.market_calendar import TZ, adjacent_day, trading_day
 from touzi.diagnostics import DiagnosticRecorder, emit_diagnostic, read_diagnostics
+
+CLOSE_SCHEDULES = {
+    "13 7 * * 1-5", "43 8 * * 1-5", "23 9 * * 1-5", "23 10 * * 1-5",
+    "43 11 * * 1-5", "53 13 * * 1-5", "23 21 * * 1-5",
+    "43 23 * * 1-5", "53 23 * * 1-5",
+}
+ARCHIVE_WORKFLOWS = {".github/workflows/close-freeze.yml", ".github/workflows/close-scores.yml"}
 
 DATA_ROOT = "https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/"
 
@@ -89,14 +97,14 @@ def scheduled_target(created_at, schedule):
     GitHub不提供原始scheduled_at；不能从runner启动日期推断目标日。
     cron按UTC周一至五运行，凌晨补偿也归属该UTC日的北京时间收盘。
     """
-    hours = {"23 9 * * 1-5": 9, "23 10 * * 1-5": 10, "23 21 * * 1-5": 21}
-    if schedule not in hours:
+    if schedule not in CLOSE_SCHEDULES:
         raise ValueError("未知收盘调度表达式")
     anchor = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     if anchor.tzinfo is None:
         raise ValueError("运行创建时间必须注明时区")
     anchor = anchor.astimezone(timezone.utc)
-    nominal = anchor.replace(hour=hours[schedule], minute=23, second=0, microsecond=0)
+    minute, hour, *_ = schedule.split()
+    nominal = anchor.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
     while nominal > anchor or nominal.weekday() >= 5:
         nominal -= timedelta(days=1)
     return nominal.date()
@@ -150,7 +158,81 @@ def workflow_outcome(needs):
     return "published"
 
 
-def prepare(folder, batch_size=100, now=None, previous=None, target_day=None):
+def frozen_input(folder, day, now):
+    """复用前再次核验日期、实际冻结时间和报价覆盖。"""
+    folder = Path(folder)
+    context = json.loads((folder / "context.json").read_text(encoding="utf-8"))
+    batches = json.loads((folder / "batches.json").read_text(encoding="utf-8"))
+    score_date = day.isoformat()
+    if context["schema_version"] != 1 or context["score_date"] != score_date:
+        raise ValueError("冻结输入版本或交易日不符")
+    prepared = context["prepared_at"]
+    quote_at = context["quote_at"]
+    validate_close_time(score_date, quote_at, prepared, now)
+    recovery_window(day, datetime.fromisoformat(prepared))
+    codes = context["codes"]
+    quote_times = context["quote_times"]
+    flattened = [code for batch in batches for code in batch["codes"]]
+    quoted_rows = {str(row["code"]): row["price"] for row in context["eligible"]}
+    if (not 0 < len(codes) <= MAX_CODES or len(set(codes)) != len(codes)
+            or context["eligible_total"] != len(codes)
+            or len(quoted_rows) != len(context["eligible"]) or set(quoted_rows) != set(quote_times)
+            or any(not isinstance(price, (float, int)) or not math.isfinite(price) or price <= 0
+                   for price in quoted_rows.values())
+            or flattened != codes or [b["batch"] for b in batches] != list(range(len(batches)))
+            or not set(quote_times) <= set(codes) or len(quote_times) / len(codes) < .9):
+        raise ValueError("冻结输入候选、分批或报价覆盖无效")
+    for stamp in quote_times.values():
+        validate_close_time(score_date, stamp, prepared, now)
+    if max(quote_times.values(), key=datetime.fromisoformat) != quote_at:
+        raise ValueError("冻结输入原始收盘时间不一致")
+    return {"run": True, "status": "ready", "score_date": score_date,
+            "matrix": {"include": [{"batch": b["batch"]} for b in batches]},
+            "eligible": len(codes)}
+
+
+def restore_close_input(folder, day, now):
+    """只从本站 main 的两条收盘工作流读取不可变的同日输入。"""
+    repo = os.environ["GITHUB_REPOSITORY"]
+    endpoint = f"repos/{repo}/actions"
+    name = "close-input-" + day.isoformat()
+
+    def api(path, *options):
+        return subprocess.check_output(["gh", "api", path, *options], text=True, timeout=45)
+
+    try:
+        rows = api(f"{endpoint}/artifacts?name={name}&per_page=100",
+                   "--paginate", "--jq", ".artifacts[] | @json")
+    except subprocess.SubprocessError:
+        print(f"::warning::无法查询 {name}，实时取数仍须通过安全窗口")
+        return None
+    for row in rows.splitlines():
+        artifact = json.loads(row)
+        owner = artifact.get("workflow_run") or {}
+        if artifact["expired"] or owner.get("head_branch") != "main":
+            continue
+        run_id = owner["id"]
+        try:
+            run = json.loads(api(f"{endpoint}/runs/{run_id}"))
+            if (run["path"] not in ARCHIVE_WORKFLOWS or run["head_branch"] != "main"
+                    or (run.get("head_repository") or {}).get("full_name") != repo):
+                continue
+            with tempfile.TemporaryDirectory() as download:
+                subprocess.run(["gh", "run", "download", str(run_id), "--repo", repo,
+                                "--name", name, "--dir", download], check=True, timeout=90)
+                result = frozen_input(download, day, now)
+                target = Path(folder)
+                target.mkdir(parents=True, exist_ok=True)
+                for filename in ("context.json", "batches.json"):
+                    shutil.copyfile(Path(download) / filename, target / filename)
+        except (subprocess.SubprocessError, OSError, KeyError, TypeError, ValueError):
+            print(f"::warning::无法使用运行 {run_id} 的 {name}，继续查找同日存档")
+            continue
+        return dict(result, archived=True, archived_run=run_id)
+    return None
+
+
+def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, restore=None):
     import pandas as pd
     from touzi.screener import Screener, _merge_live_quotes
     from touzi.data.stock import fetch_realtime_quote
@@ -175,7 +257,11 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None):
     if snapshot_covers(previous, day, now):
         return {"run": False, "status": "already_published", "score_date": day.isoformat(),
                 "reason": "目标日或更新日期已有合格收盘评分"}
-    recovery_window(day, now)
+    if restore is not None:
+        archived = restore(folder, day, now)
+        if archived is not None:
+            return archived
+    recovery_window(day, now if restore is None else clock().astimezone(TZ))
     bound_http()
     cfg = config()
     cache = Cache(cfg.resolve(cfg.general.get("cache_dir", "data_cache")))
@@ -237,7 +323,7 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None):
             "score_date": day.isoformat(), "eligible": len(codes)}
 
 
-def prepare_scheduled(folder, created_at, schedule, now=None, previous=None):
+def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, restore=None):
     """保留名义目标与漏更记录，仅恢复仍处于真实收盘窗口的新目标。"""
     observed = now if now is not None else datetime.now(TZ)
     if observed.tzinfo is None:
@@ -258,6 +344,11 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None):
     try:
         recovery_window(original, observed)
     except ValueError:
+        if restore is not None and not original_covered:
+            archived = restore(folder, original, observed)
+            if archived is not None:
+                return dict(archived, original_score_date=original.isoformat(),
+                            recovered_target=False, missed_score_dates=[])
         latest = close_target(observed)
         if latest is None:
             raise
@@ -282,7 +373,8 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None):
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write(message + "\n")
-    result = prepare(folder, now=now, previous=previous if previous is not None else {}, target_day=selected)
+    result = prepare(folder, now=now, previous=previous if previous is not None else {},
+                     target_day=selected, restore=restore)
     result.update(original_score_date=original.isoformat(), recovered_target=selected != original,
                   missed_score_dates=[original.isoformat()] if missed else [])
     return result
@@ -412,13 +504,19 @@ def main():
     parser.add_argument("--github-output")
     parser.add_argument("--created-at", default="")
     parser.add_argument("--schedule", default="")
-    parser.add_argument("--score-date")
+    parser.add_argument("--score-date", type=date.fromisoformat)
+    parser.add_argument("--use-archive", action="store_true")
     args = parser.parse_args()
     if args.command == "prepare":
-        target = scheduled_target(args.created_at, args.schedule) if args.schedule else None
+        target = scheduled_target(args.created_at, args.schedule) if args.schedule else args.score_date
+        archive = {"restore": restore_close_input} if args.use_archive else {}
         try:
-            value = (prepare_scheduled(args.folder, args.created_at, args.schedule) if args.schedule
-                     else prepare(args.folder))
+            if args.schedule:
+                value = prepare_scheduled(args.folder, args.created_at, args.schedule, **archive)
+            elif args.score_date:
+                value = prepare(args.folder, target_day=args.score_date, **archive)
+            else:
+                value = prepare(args.folder, **archive)
             if value.get("status") == "outside_window":
                 raise ValueError(value["reason"])
         except Exception as exc:
@@ -433,6 +531,7 @@ def main():
                 stream.write("status=" + value["status"] + "\n")
                 stream.write("score_date=" + value.get("score_date", "") + "\n")
                 stream.write("run=" + str(value["run"]).lower() + "\n")
+                stream.write("archived=" + str(value.get("archived", False)).lower() + "\n")
                 stream.write("matrix=" + json.dumps(value.get("matrix", {"include": []})) + "\n")
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -444,8 +543,7 @@ def main():
             summary.write("收盘流水线结果：" + result + "\n")
         print(result)
     elif args.command == "verify":
-        from datetime import date
-        if not snapshot_covers(prior_manifest(), date.fromisoformat(args.score_date), datetime.now(TZ)):
+        if not snapshot_covers(prior_manifest(), args.score_date, datetime.now(TZ)):
             raise ValueError("发布后未读到目标日合格评分，收盘漏更")
         print("已确认数据分支存在目标日或更新的合格快照")
     elif args.command == "worker":
