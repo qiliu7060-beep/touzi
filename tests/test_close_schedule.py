@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from datetime import date, datetime
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -54,6 +55,127 @@ class CloseScheduleTests(unittest.TestCase):
                       else prepare(folder, now=now, previous={}, target_day=target))
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8')) if result['run'] else None
             return result, context
+
+    def test_freeze_and_score_retry_schedules_share_the_friday_trade_date(self):
+        for at, cron in [('2026-12-11T07:14:00Z', '13 7 * * 1-5'),
+                         ('2026-12-11T08:44:00Z', '43 8 * * 1-5'),
+                         ('2026-12-11T11:44:00Z', '43 11 * * 1-5'),
+                         ('2026-12-11T13:54:00Z', '53 13 * * 1-5'),
+                         ('2026-12-12T00:20:00Z', '43 23 * * 1-5'),
+                         ('2026-12-12T00:20:00Z', '53 23 * * 1-5')]:
+            with self.subTest(cron=cron):
+                self.assertEqual(scheduled_target(at, cron), date(2026, 12, 11))
+
+    def test_delayed_dec15_run_resumes_dec14_from_verified_frozen_input(self):
+        from scripts.close_batch import assemble, atomic_json, restore_close_input
+
+        origin, recovery = instant('2026-12-14T16:15:00'), instant('2026-12-15T14:52:00')
+        codes = [f'{i:06d}' for i in range(10)]
+        quotes = pd.DataFrame([dict(code=code, price=10., quote_ts=origin.replace(tzinfo=None))
+                               for code in codes[:-1]])
+        _, context = self.freeze(instant('2026-12-14T17:23:00'), quotes=quotes,
+                                 target=origin.date())
+        artifact = dict(expired=False, workflow_run=dict(id=42, head_branch='main'))
+        repo = 'qiliu7060-beep/touzi'
+        trusted_run = dict(path='.github/workflows/close-freeze.yml', head_branch='main',
+                           head_repository=dict(full_name=repo))
+
+        def download(command, **kwargs):
+            self.assertEqual(command[command.index('--name') + 1], 'close-input-2026-12-14')
+            source = Path(command[command.index('--dir') + 1])
+            atomic_json(source / 'context.json', context)
+            atomic_json(source / 'batches.json', [dict(batch=0, codes=codes)])
+
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.dict('os.environ', {'GITHUB_REPOSITORY': repo}), \
+             patch('scripts.close_batch.subprocess.check_output',
+                   side_effect=[json.dumps(artifact), json.dumps(trusted_run)]), \
+             patch('scripts.close_batch.subprocess.run', side_effect=download), \
+             patch('scripts.close_batch.bound_http') as source:
+            root = Path(folder)
+            result = prepare_scheduled(root / 'input', '2026-12-15T06:51:00Z',
+                                       '23 21 * * 1-5', now=recovery, previous={},
+                                       restore=restore_close_input)
+            self.assertEqual(result['score_date'], '2026-12-14')
+            self.assertEqual(result['archived_run'], 42)
+            self.assertEqual(result['matrix'], {'include': [{'batch': 0}]})
+            self.assertEqual(result['missed_score_dates'], [])
+            with self.assertRaisesRegex(ValueError, '仍有批次没有完成'):
+                assemble(root / 'input', root / 'results', root / 'output', now=recovery)
+            entries = {c: public_entry(fixtures.CloseSnapshotTests().sample(c), load_config(), 50,
+                                       origin.isoformat()) for c in codes[:-1]}
+            atomic_json(root / 'results/batch.json', dict(batch=0, score_date='2026-12-14',
+                        entries=entries, failures={codes[-1]: '无报价'}))
+            recovered = assemble(root / 'input', root / 'results', root / 'output', now=recovery)
+            self.assertEqual(recovered['quote_at'], origin.isoformat())
+            self.assertEqual(recovered['universe']['scored'], 9)
+            source.assert_not_called()
+
+    def test_duplicate_trigger_reuses_archive_and_published_run_skips_download(self):
+        captured = {'run': True, 'archived': True, 'score_date': '2026-12-14', 'status': 'ready'}
+        now = instant('2026-12-14T17:23:00')
+        with patch('scripts.close_batch.restore_close_input', return_value=captured) as restore, \
+             patch('scripts.close_batch.bound_http') as source:
+            self.assertEqual(prepare('unused', now=now, previous={}, restore=restore), captured)
+            restore.assert_called_once()
+            self.assertEqual(prepare('unused', now=now, previous=manifest('2026-12-14'),
+                                     restore=restore)['status'], 'already_published')
+            restore.assert_called_once()
+            source.assert_not_called()
+
+    def test_expired_missing_or_untrusted_freeze_cannot_recover_at_next_open(self):
+        from scripts.close_batch import restore_close_input
+
+        owner = {'id': 42, 'head_branch': 'main'}
+        artifact = {'expired': False, 'workflow_run': owner}
+        for responses in [('',), (json.dumps(dict(artifact, expired=True)),),
+                          (json.dumps(artifact), json.dumps(dict(path='.github/workflows/other.yml')))]:
+            with self.subTest(responses=responses), \
+                 patch.dict('os.environ', {'GITHUB_REPOSITORY': 'qiliu7060-beep/touzi'}), \
+                 patch('scripts.close_batch.subprocess.check_output', side_effect=responses), \
+                 patch('scripts.close_batch.subprocess.run') as download, \
+                 patch('scripts.close_batch.bound_http') as source:
+                with self.assertRaisesRegex(ValueError, '超出安全收盘恢复窗口'):
+                    prepare_scheduled('unused', '2026-12-15T06:51:00Z', '23 21 * * 1-5',
+                                      now=instant('2026-12-15T14:52:00'), previous={},
+                                      restore=restore_close_input)
+                download.assert_not_called()
+                source.assert_not_called()
+
+    def test_archive_api_failure_keeps_live_window_gate(self):
+        from scripts.close_batch import restore_close_input
+
+        with patch.dict('os.environ', {'GITHUB_REPOSITORY': 'qiliu7060-beep/touzi'}), \
+             patch('scripts.close_batch.subprocess.check_output',
+                   side_effect=subprocess.CalledProcessError(1, 'gh')), \
+             patch('scripts.close_batch.bound_http', side_effect=RuntimeError('live source')) as source:
+            with self.assertRaisesRegex(RuntimeError, 'live source'):
+                prepare('unused', now=instant('2026-12-14T17:23:00'), previous={},
+                        restore=restore_close_input)
+            source.assert_called_once()
+            with self.assertRaisesRegex(ValueError, '超出安全收盘恢复窗口'):
+                prepare('unused', now=instant('2026-12-15T14:52:00'), previous={},
+                        target_day=date(2026, 12, 14), restore=restore_close_input)
+            source.assert_called_once()
+
+    def test_frozen_input_rejects_wrong_quote_day_bad_coverage_and_late_capture(self):
+        from scripts.close_batch import atomic_json, frozen_input
+
+        now, day = instant('2026-12-15T14:52:00'), date(2026, 12, 14)
+        _, original = self.freeze(instant('2026-12-14T17:23:00'),
+                                  quote='2026-12-14 15:15:00', target=day)
+        code = original['codes'][0]
+        for changed in (
+            dict(original, prepared_at='2026-12-15T09:30:00+08:00'),
+            dict(original, quote_times=dict(original['quote_times'], **{code: '2026-12-15T15:15:00+08:00'})),
+            dict(original, quote_times=dict(list(original['quote_times'].items())[:8]),
+                 eligible=original['eligible'][:8]),
+        ):
+            with self.subTest(changed=changed.keys()), tempfile.TemporaryDirectory() as folder:
+                atomic_json(Path(folder) / 'context.json', changed)
+                atomic_json(Path(folder) / 'batches.json', [dict(batch=0, codes=original['codes'])])
+                with self.assertRaises(ValueError):
+                    frozen_input(folder, day, now)
 
     def test_reported_dec11_delayed_compensation_recovers_dec11_not_dec10(self):
         schedule = ('2026-12-11T10:56:34Z', '23 21 * * 1-5')

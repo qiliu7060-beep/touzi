@@ -1,0 +1,75 @@
+name: Freeze real close quotes
+
+on:
+  schedule:
+    # 北京时间15:13、16:43、19:43及次日07:43。UTC日期即目标交易日。
+    - cron: '13 7 * * 1-5'
+    - cron: '43 8 * * 1-5'
+    - cron: '43 11 * * 1-5'
+    - cron: '43 23 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      score_date:
+        description: '目标交易日 YYYY-MM-DD，留空取当天'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: daily-close-freeze
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: '1'
+  TOUZI_PROXY: ''
+
+jobs:
+  freeze:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: data_cache
+          key: touzi-close-prepare-${{ github.run_id }}
+          restore-keys: touzi-close-prepare-
+      - name: Anchor target to original workflow creation
+        id: anchor
+        if: github.event_name == 'schedule'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { data } = await github.rest.actions.getWorkflowRun({
+              ...context.repo, run_id: context.runId
+            });
+            core.setOutput('created_at', data.created_at);
+      - name: Freeze eligible same-day quotes without running scores
+        id: freeze
+        env:
+          CLOSE_CREATED_AT: ${{ steps.anchor.outputs.created_at }}
+          CLOSE_SCHEDULE: ${{ github.event.schedule }}
+          CLOSE_SCORE_DATE: ${{ inputs.score_date }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(--created-at "$CLOSE_CREATED_AT" --schedule "$CLOSE_SCHEDULE")
+          if [[ -n "$CLOSE_SCORE_DATE" ]]; then
+            args+=(--score-date "$CLOSE_SCORE_DATE")
+          fi
+          python scripts/close_batch.py prepare --use-archive "${args[@]}" --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.freeze.outputs.run == 'true' && steps.freeze.outputs.archived != 'true'
+        with:
+          name: close-input-${{ steps.freeze.outputs.score_date }}
+          path: .close-input/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7

@@ -1,31 +1,31 @@
 # 收盘调度与跨日恢复
 
-定时首轮为北京时间17:23，重试为18:23，另在次日05:23进行补偿（周五收盘的补偿在周六）。GitHub schedule 可能延迟或丢弃；增加触发点不代表能保证准时执行。
+| 工作流 | 触发时间（北京时间） | 工作内容 |
+| --- | --- | --- |
+| `close-freeze.yml` | 15:13、16:43、19:43、次日07:43 | 获取真实收盘输入并归档。独立并发组，只有读取权限 |
+| `close-scores.yml` | 17:23、18:23、21:53、次日05:23和07:53 | 优先读取同日已验证存档，依次精算、校验、发布 |
+
+两条工作流的凌晨时段仍归属上一 UTC 工作日，所以周五收盘的凌晨重试发生在周六。行情冻结可与上一轮精算同时执行。精算之间仍串行，已有同日或更新合格快照时提前跳过。GitHub Actions 仍可能延迟或丢弃定时事件。
 
 ## 目标日与恢复窗口
 
-定时任务从 GitHub API 读取**原始 workflow run 的 `created_at`**，结合 `github.event.schedule`，选择不晚于该创建时刻的最近一次名义 cron 日期。三个 cron 都按 UTC 周一至五配置，目标评分日是该 UTC 日期对应的北京时间收盘日。runner 排队、`check` 运行耗时及 rerun 都不会改变该目标日。例如10月29日的首轮在北京时间10月30日00:17创建，仍处理10月29日。
+定时任务用原始 workflow run 的 `created_at` 和 `github.event.schedule` 选择最近一次名义 cron 日期。runner 排队和重跑保留该目标日期。GitHub 没有提供名义调度时间。延迟超过下一个同类 cron 时，原计划日期可能无法判定。
 
-GitHub 事件不提供最初计划执行的精确时间；若平台在下一个同类 cron 之后才创建任务，无法可靠追溯它属于哪个旧触发点。本流程不猜测任意历史日期，不承诺补齐所有历史空洞。
+实时抓取只允许在已核验交易日15:00至下一交易日09:30之前进行。每条报价保留带时区的真实时间，必须属于目标日、位于15:00至18:00且价格有效。报价覆盖率和最终评分覆盖率均须至少90%。窗口结束后，只能使用在窗口内已冻结的同日输入。输入缺失或无效时记录失败。定时任务仍可按既有规则转向下一安全收盘日，并记录原目标漏更。
 
-只有目标日属于已核验交易日，并且准备冻结在其15:00至**下一交易日09:30之前**完成，才允许消费报价源仍保留的真实收盘截面。每条报价仍必须注明目标日、落在既有15:00至18:00收盘时间约束内、价格有效且不在未来；不接受代码重复的混合截面。先验证再合并，禁止其他日期的报价污染冻结价格。正常发布保留原有90%报价和评分覆盖门槛，失败代码明确计数，不更改评分规则。
+冻结输入名为 `close-input-YYYY-MM-DD`，在 Actions 保留7天。恢复仅接受本仓库 `main` 上两条收盘工作流产生的存档，并重新校验日期、冻结时间、报价覆盖率和批次清单。存档查询失败时，实时路径仍受原窗口约束。评分记录沿用冻结的 `quote_at`、逐股 `quote_ts` 和 `prepared_at`，发布时记录实际 `built_at`。个股评分阶段仍需既有明细来源可用。
 
-每批的 `score_date` 固定为目标日，`quote_at` 和逐股 `quote_ts` 保留原始真实报价时间，`prepared_at` / `built_at` 保留实际执行时间。未引入历史行情合成或财务口径变更。当前实时源与市场底表不能可靠重建下一交易日开盘后的完整旧截面，因此超出窗口时明确报告“漏更”，禁止拿次日价格标记成前日收盘，也不自动启动其他日期的全市场补算。
-
-普通手工触发只处理当天收盘；盘中手工触发失败。普通代码 push 只运行检查，只有原有显式 `[run-close]` 提交约定可触发评分，本次修复提交不带该标记。
+两条工作流均支持手工提供 `score_date`，留空时使用当天。普通代码 push 只运行检查，保留原有显式 `[run-close]` 提交约定。调度启用需要将工作流合并到默认分支，沿用 Actions 的 `GITHUB_TOKEN`、存档配额和现有发布权限。若所有抓取触发都错过窗口，补齐该日需有窗口内由独立运行环境保存的真实行情输入。仅通过独立时钟调用 GitHub dispatch 仍依赖 GitHub runner 及时启动。
 
 ## 发布与结果
 
-- 在准备阶段读取 `close-data` 最新分支 SHA，再读取该不可变提交的清单，避开可变 raw URL 的缓存。已有同日或更新的合格清单时，校验日期、计数、覆盖及索引/分片代码集合后幂等跳过。
-- 原子发布逻辑仍拒绝回退或重复覆盖已有快照。发布步骤随后重新读取真实数据分支，确认目标日或更新日期的合格清单；不能仅依赖发布脚本退出码。
-- `outcome` 作业使用 `always()`，对校验、准备、评分、发布依赖统一判定。仅已核验发布、已有合格快照或已核验非交易日允许成功。未知日历、准备错误、窗口过期、报价不足及评分/发布跳过或失败均不能显示整个定时流水线成功。
-- Actions 摘要区分 `ready`、`already_published`、`non_trading_day` 和最终 `published`。准备失败时摘要记录目标日期与具体原因。
+- 读取 `close-data` 的分支 SHA，再读该不可变提交的清单，避免可变 URL 的缓存。
+- 原子发布拒绝回退日期或重复覆盖。发布后读回数据分支，并核验目标日或更新日期的合格清单。
+- 最终评分门禁接受已确认发布、已有合格快照或已核验休市。评分、校验或发布失败仍报告失败并保留最近一期合格快照。
 
 ## 验证
 
 ```sh
-python -m unittest tests.test_close_snapshot tests.test_close_batch tests.test_close_schedule tests.test_buy_decision tests.test_sell_snapshot tests.test_close_diagnostics tests.test_market_calendar
-actionlint -shellcheck= .github/workflows/close-scores.yml
+python -m unittest tests.test_close_snapshot tests.test_close_batch tests.test_close_schedule tests.test_buy_decision tests.test_sell_snapshot tests.test_holding_decision tests.test_close_diagnostics tests.test_market_calendar
+actionlint .github/workflows/close-freeze.yml .github/workflows/close-scores.yml
 ```
-
-测试使用固定时钟和假报价，覆盖正常收盘、两次已知跨日延迟、凌晨补偿、周末/节假日、过期/未来/盘中报价、恢复窗口边界及慢请求跨过开盘、重复发布、已有成功快照、损坏清单、发布后读回缺失和最终作业跳过/失败，不进行真实全市场评分。

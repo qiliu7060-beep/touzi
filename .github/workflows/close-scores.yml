@@ -3,15 +3,22 @@ run-name: "Close scores · ${{ github.event_name }} · ${{ github.event_name == 
 
 on:
   workflow_dispatch:
+    inputs:
+      score_date:
+        description: '目标交易日 YYYY-MM-DD，留空取当天'
+        type: string
   schedule:
     # 北京时间17:23首轮、18:23重试，次日05:23补偿（UTC同一周一至五）。
     - cron: '23 9 * * 1-5'
     - cron: '23 10 * * 1-5'
+    - cron: '53 13 * * 1-5'  # 北京时间21:53
     - cron: '23 21 * * 1-5'
+    - cron: '53 23 * * 1-5'  # 北京时间次日07:53
   push:
     branches: [main]
     paths:
       - '.github/workflows/close-scores.yml'
+      - '.github/workflows/close-freeze.yml'
       - 'scripts/close_batch.py'
       - 'scripts/publish_close.py'
       - 'scripts/check_close_snapshot.mjs'
@@ -61,7 +68,7 @@ jobs:
   prepare:
     needs: check
     # 只有显式授权的启动提交可在push时精算；普通push仍只检查。
-    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[run-close]')
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[run-close]'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -96,15 +103,23 @@ jobs:
         env:
           CLOSE_CREATED_AT: ${{ steps.anchor.outputs.created_at }}
           CLOSE_SCHEDULE: ${{ github.event.schedule }}
+          CLOSE_SCORE_DATE: ${{ inputs.score_date }}
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/close_batch.py prepare --created-at "$CLOSE_CREATED_AT" --schedule "$CLOSE_SCHEDULE" --github-output "$GITHUB_OUTPUT"
+        run: |
+          args=(--created-at "$CLOSE_CREATED_AT" --schedule "$CLOSE_SCHEDULE")
+          if [[ -n "$CLOSE_SCORE_DATE" ]]; then
+            args+=(--score-date "$CLOSE_SCORE_DATE")
+          fi
+          python scripts/close_batch.py prepare --use-archive "${args[@]}" --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.freeze.outputs.run == 'true'
         with:
-          name: close-input
+          name: close-input-${{ steps.freeze.outputs.score_date }}
           path: .close-input/
+          if-no-files-found: error
           include-hidden-files: true
-          retention-days: 3
+          overwrite: true
+          retention-days: 7
 
   score:
     needs: prepare
@@ -124,7 +139,7 @@ jobs:
       - run: python -m pip install --disable-pip-version-check -r requirements.txt
       - uses: actions/download-artifact@v4
         with:
-          name: close-input
+          name: close-input-${{ needs.prepare.outputs.score_date }}
           path: .close-input/
       - uses: actions/cache@v4
         with:
@@ -138,6 +153,8 @@ jobs:
         with:
           name: close-result-${{ matrix.batch }}
           path: .close-results/batch-${{ matrix.batch }}/batch.json
+          if-no-files-found: error
+          overwrite: true
           include-hidden-files: true
           retention-days: 3
 
@@ -160,7 +177,7 @@ jobs:
           node-version: '24'
       - uses: actions/download-artifact@v4
         with:
-          name: close-input
+          name: close-input-${{ needs.prepare.outputs.score_date }}
           path: .close-input/
       - uses: actions/download-artifact@v4
         with:
@@ -182,7 +199,7 @@ jobs:
     name: Confirm close publication or explicit safe skip
     needs: [check, prepare, score, publish]
     # 默认success()会跳过失败/跳过的依赖，最终门禁必须always执行。
-    if: always() && (github.event_name != 'push' || contains(github.event.head_commit.message, '[run-close]'))
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[run-close]'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
