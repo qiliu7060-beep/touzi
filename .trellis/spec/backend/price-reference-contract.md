@@ -1,44 +1,33 @@
-# 单股止盈参考价及个人确认合同
+# 单股趋势情景、两档止盈及个人确认合同
 
-## 1. 范围与触发
+## 范围与模型
+用户批准未来20／60个交易日的趋势情景，第一档约卖一半、第二档卖完剩余。方法为网站工程规则，未经回测验证，不是书中公式，无命中率或达到保证。历史高点不再称为预测。确认不产生实际交易，交易后须更新持仓复核。
 
-用户批准的精简功能只给选定股票一个历史高点参考价。60有效交易日方法属于网站工程规则。个人确认不新增实际买卖、不更改持仓数量，不实施七条新止损或自动减仓。
+GET /api/price-target?code=600989。只接受一个支持的沪深普通A股代码；固定腾讯fqkline/get，严格分别读qfqday/day。每次128KiB/10秒、拒绝重定向、2只并发、32项60秒缓存；缓存再次检查收盘日/行情时效。公开no-store/CORS *。
 
-## 2. 签名
+D为最近完整交易日，拟合60根正成交有效日K，包含D、排除形成中的D+1。日期唯一升序、已核验交易日、有限正OHLC；D的普通及前复权日线都须存在且成交量正。qt代码/真实源时间/现价通过既有日历与交易时段校验。同D报价须15:00后且现价与D普通收盘一致；D+1用qt昨收比对D普通close，容差0.011元。除权或基准不一致拒绝。
 
-- GET /api/price-target?code=600989，参数仅一个沪深A股六位code。
-- createPriceTargetService(fetcher)、computePriceTarget(code, adjusted, raw, now) 为参考价服务/纯计算入口。
-- GET /api/research-confirmations 返回 {revision,items}。
-- PUT /api/research-confirmations 只接受 {expected_revision,items}。
-- research_confirmations 表为 owner_id 主键、revision 整数、items_json 文本；迁移由 Drizzle 生成，部署前必须应用到现有DB，不能清空或重建既有持仓表。
+对60个qfq收盘取log，以0..59为x做OLS得日斜率b。59个相邻log收益的样本标准差为s（除以58）。锚点P为D普通收盘，h为未来20/60交易日：中心价P*exp(b*h)，波动带中心价*exp(±s*sqrt(h))，按分四舍五入。区间是趋势与波动延续的情景，不是统计置信区间、未来最高最低价或途中触价概率。MA20/60通过D普通/qfq收盘比映射至同基准。
 
-## 3. 请求、来源与响应合同
+向上计划要求b>0、P>MA20>MA60、首档高于现价与P、末档严格高于首档。否则仍展示真实情景并说明无可用向上止盈计划。所有情景价/带须有限且在(0,1000000)，不强加固定上涨幅度。snapshot包含方法、代码、D、样本、复权因子、模型及情景。
 
-参考API固定腾讯 fqkline/get，两次分别请求严格 qfqday 和普通 day，不执行源JavaScript。每个上游响应最多128KiB，10秒超时，最多2个不同代码并发，32缓存条目、60秒缓存且仅同一合格收盘日内命中。拒绝重定向和任意上游URL。公开参考响应 no-store、CORS *，私人确认 no-store 且无跨源开放。
+## 响应
+schema_version=2、kind=touzi-price-target-v2、method=trend-60-log-20-60-v1，保留code/status/as_of/built_at/snapshot_id/target_price/reference_price/window_start/window_end/basis/quote_at/errors。target_price为60日中心价，high_date恒null；窗口包含D。新增scenarios=[{horizon:20,price,low,high},{horizon:60,price,low,high}]，model={sample_days:60,slope_daily,volatility_daily,anchor_price,ma20,ma60,invalidation_price:ma20}，plan_available和plan_errors。
+有效数据但条件不满足为200/ok且plan_available=false；来源或数据无法核验503/unavailable，scenarios=[]、model=null、价格未知置null，附原因；非法查询400。浏览器复核公式、模型/区间与可用条件，旧v1不能当新预测。
 
-成功参考为 schema_version=1、kind=touzi-price-target-v1、code、status=ok、as_of、built_at、snapshot_id、target_price、reference_price、quote_at、high_date、window_start、window_end、method=prior-60-high-v1、basis=qfq-normalized-to-close、errors=[]。无法计算返回503 unavailable，未知价格/窗口为空，附具体错误。查询格式错误400。
+失效条件：收盘跌破当次MA20、趋势转非正、报价/复权基准失效、持仓/费率变化、期限已过未达价，均须重算。20/60日中心是期末情景，不保证途中过价或按顺序到达；合计利润假设两档均成交，未计滑点。
 
-D为最近完整交易日，历史日线按已核验交易日、唯一升序、有限正价OHLC和正成交量核验，有效窗口不计入零量行；周末等非交易日行不能成为有效日K。严格使用D之前60根有效日K的最高点，用D日实际普通收盘与qfq收盘比值显式映射基准。目标须高于合法现价和D日收盘。quote_at保留真实报价源时间，并通过现有交易时段新鲜度校验；同D的报价需15:00后且与D普通close一致，次交易日qt昨收需与D普通close一致，否则价格基准无法核验并拒绝。确认源代码、报价源时间、完整日线日期和复权字段，不能无声回退普通day当作qfq。仍在形成中的D+1日不进入历史窗口。
+## 私人数量与费用
+buildPriceExitPlan复用buyFees逐笔归集真实同股批次，sellFees逐档计算最低佣金/印花税/过户费。普通A股首档floor(total/2/100)*100，余股全留第二档；688首档floor(total/2)，至少200股，第二档卖完余下。首档不足最小数量时不拆档。此为交易所申报限制适配，不是书中规则。
+无持仓、缺成本、缺股数或非正整数、费用无效：展示候选价，数量/盈利待核验，禁保存完整计划。成本为买入金额加逐笔买入费用，按两档股数分摊，末档承接尾差；到账=该档金额-卖出费，净盈利=到账-分摊买入含费成本。按分估算，以实际交割为准。任一档扣费不盈利则明确原因并禁保存止盈计划。
+页面列期限/动作、候选价、区间、卖出股数、剩余股数、卖费、到账、分摊成本、净盈利及合计。窄屏横向滚动；旧数据清除当前可执行表。
 
-确认文档最多101项，key为 market 或 price:CODE。market值精确为 {snapshot_id,as_of,confirmed_at,category}，category使用五类id；price值精确为 {snapshot_id,as_of,confirmed_at,code,target_price}。SHA为64小写hex，日期有效，确认时间有时区、不超未来边界，价格有限正数；请求体32KiB上限。禁止客户端指定owner。GET返回X-Research-Actor（当前owner的SHA256），PUT必须回传同值并由服务端核对当前认证owner，不匹配409。该字段只绑定读取与写入的会话主体，不作为授权凭据。浏览器reset时清actor，异步load或write前后核对代际；冲突/结果未确认后先读回，不自动重放。单语句CAS只在匹配owner和revision时写，冲突409，失败或超时结果未确认需先读回，不自动重放。
+## 确认存储与兼容
+GET /api/research-confirmations返回{revision,items}，PUT仅{expected_revision,items}。research_confirmations按宿主owner隔离，单语句revision CAS；不改持仓，不新增迁移。GET X-Research-Actor为owner SHA256，PUT须匹配当前owner否则409；请求no-store。异步操作前后校验账户代际，失败/超时/冲突先读回，不自动重放。
+最多101项/32KiB。market精确{snapshot_id,as_of,confirmed_at,category}；旧price:CODE精确{snapshot_id,as_of,confirmed_at,code,target_price}继续合法。新price可增加exit_plan={method,first_price,total_shares,first_shares,final_shares,cost_basis,fee_key}，严格核验首价<末价、正整数分股合计守恒、板块半仓分股规则、正有限成本及费率指纹长度。未知字段拒绝。保留日期/时区/未来时间/64hex/代码验证。
+保存后冻结价格和股数，匹配当前须同时对应snapshot、两档价格/数量、总股数、成本与费率指纹，否则需复核。旧单价明确标旧版历史参考/不是预测。未登录401、缺DB/未迁移503、非法400、CAS409、失败结果未确认。
 
-## 4. 校验与错误矩阵
-
-- 缺qfq字段、未知复权、日期/代码不符、报价未来或陈旧、OHLC无效、历史不足60根、日历未知：不输出价格。
-- 历史高点已突破或映射后无有效上方目标：明确无可用参考，不能强加固定涨幅。
-- 缺成本或股数：价格可独立展示，净盈利及盈亏比待补齐。金额沿用既有费率和真实批次成本，不能把计划金额当作成交。
-- 新候选不静默覆盖个人确认价。公共行情/价格日推进时旧确认保留原日期并提示复核。
-- 未登录401、缺DB/未迁移503、非法schema400、revision冲突409。所有存储读写按稳定owner隔离。
-
-## 5. 正常、边界和错误例
-
-正常为用户选择一只股票后看到60日高点价格、发生日期和窗口，并明确确认。边界为突破窗口高点后暂无上方参考。错误为对全市场每次刷新抓历史、把复权价格直接当可交易价、把旧缓存标成今天，以及确认按钮等同实际交易。
-
-## 6. 必需验证
-
-纯算法固定as_of测试未来截断、精确窗口、重复日期、缺价/零价、未知基准、报价源日期、突破高点和四舍五入边界。服务验证固定URL、body/超时/重定向、并发缓存和无价格降级。真实workerd+D1覆盖匿名/owner隔离/损坏存储/首写及后续CAS/冲突/超限/缺迁移。双运行时DOM覆盖按需请求、选择切换、失败恢复、个人确认冻结、账户切换清理和原输入节点保留。
-
-## 7. 错误与正确实现
-
-错误为给每只股票固定加20%并称作书中止盈法。正确为明确历史窗口和可比价格基准，在有证据时给一个参考价，并保留不能计算的情况。
-
+## 必需验证
+算法：解析可验证的指数增长/平盘/下降/波动序列、精确60根含D/排除未来D+1、qfq映射、样本标准差、舍入、现价突破首档、异常来源/日期/代码/基准/缓存。
+浏览器：模块和双运行时实际DOM、模型公式不符拒绝、旧数据/失败、未知数量/成本、逐档最低佣金、多买入批次、整手/余股/科创、负盈利、冻结/持仓或费率变化、旧文档、账户切换。
+真实workerd+D1：价API/no-store、owner与actor隔离、CAS并发、两档文档读写、非法分股/价格/字段、旧单价兼容、超限/缺迁移。发布运行静态门禁及生产副本完整build、类型和lint。

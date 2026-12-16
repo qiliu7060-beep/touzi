@@ -7,6 +7,6 @@
   "test-close-browser.mjs": "b2935b9492a6116116b59f2d3eea4fd2e065c7b721986194bdb00e691f1aab89",
   "test-macro-context.mjs": "035382bb3b0c0a9f4551d81e345023f91f60f7fcbc8343da501f61220884bd44",
   "macro-context-fixture.json": "52f8a3aa3654ac4d3adc17e9f3e2bbe78571a7466f7a2cf7438c13651e976ca9",
-  "test-market-environment.mjs": "7c5ddca5161d3897c4321d1736979630b432311d20e987858d406b5b5f149e69",
+  "test-market-environment.mjs": "bc9b56e8ad8659e6e808f11340e6577753023fc85b9405677a98344593ab65cd",
   "market-environment-fixture.json": "b7ea89dfcbbe22b16041afac8f3de08114462590680200b650389a0471c79ba0"
 }

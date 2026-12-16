@@ -138,15 +138,36 @@ async function exercise(create, label) {
   owner='bob';view.render();assert.equal(Object.keys(view.confirmations.state.items).length,0);
  }
  const doc=createDoc('/legacy/my.html');let owner='alice',clock=initial,items={},revision=0;
- const target={schema_version:1,kind:'touzi-price-target-v1',code:'600989',status:'ok',as_of:'2026-12-15',built_at:'2026-12-15T18:00:00+08:00',snapshot_id:'a'.repeat(64),target_price:12,reference_price:10,high_date:'2026-12-01',window_start:'2026-09-01',window_end:'2026-12-14',method:'prior-60-high-v1',basis:'qfq-normalized-to-close',quote_at:'2026-12-15T16:15:00+08:00',errors:[]};
- let negative=false;
+ const target={schema_version:2,kind:'touzi-price-target-v2',code:'600989',status:'ok',as_of:'2026-12-15',built_at:'2026-12-15T18:00:00+08:00',snapshot_id:'a'.repeat(64),target_price:12,reference_price:10,high_date:null,window_start:'2026-09-23',window_end:'2026-12-15',method:'trend-60-log-20-60-v1',basis:'qfq-normalized-to-close',quote_at:'2026-12-15T16:15:00+08:00',errors:[],scenarios:[{horizon:20,price:11,low:10.5,high:11.5},{horizon:60,price:12,low:11,high:13}],model:{sample_days:60,slope_daily:.003,volatility_daily:.02,anchor_price:10,ma20:9.5,ma60:9,invalidation_price:9.5},plan_available:true,plan_errors:[]};
+ function applyModel() { target.scenarios=[20,60].map(horizon=>{const center=target.model.anchor_price*Math.exp(target.model.slope_daily*horizon),width=target.model.volatility_daily*Math.sqrt(horizon),cent=x=>Math.round(x*100)/100;return {horizon,price:cent(center),low:cent(center*Math.exp(-width)),high:cent(center*Math.exp(width))};});target.target_price=target.scenarios[1].price; }
+ target.model.slope_daily=Math.log(1.1)/20;applyModel();
+ let rows=[{'买入价':9,'股数':1000}], feeKey='default';
+ const fees={buy:x=>Math.max(5,x*.00025)+x*.00001,sell:x=>Math.max(5,x*.00025)+x*.00051,key:'default'};
  const fetcher=async(url,init)=>{if(url==='/api/research-confirmations'){if(init.method==='PUT'){const body=JSON.parse(init.body);items=body.items;revision++;}return Response.json({revision,items},{headers:{'X-Research-Actor':'a'.repeat(64)}});}return Response.json(target);};
- const view=create(doc,{path:'/legacy/my.html',cloud:true,owner:()=>owner,now:()=>clock,calendar,fetch:fetcher,quoteFresh:()=>clock===initial,profit:()=>({text:negative?'无盈利空间':'情景净盈利',positive:!negative})});
- await view.refresh();await view.selectPrice('600989');assert.match(doc.getElementById('__price-value').textContent,/12.00/);
- await view.confirmations.save('price:600989',{snapshot_id:target.snapshot_id,as_of:target.as_of,confirmed_at:new Date(clock).toISOString(),code:target.code,target_price:12});view.render();assert.match(doc.getElementById('__price-saved').textContent,/12.00/);
- target.target_price=13;target.snapshot_id='b'.repeat(64);await view.selectPrice('600989');assert.match(doc.getElementById('__price-saved').textContent,/12.00.*需复核/);
- negative=true;view.render();assert.equal(doc.getElementById('__price-value').textContent,'—');assert.equal(doc.getElementById('__price-confirm').disabled,true);
- negative=false;clock=initial+60000;view.render();assert.equal(doc.getElementById('__price-value').textContent,'—','行情过期时不能继续确认旧价格');clock=initial;
+ const view=create(doc,{path:'/legacy/my.html',cloud:true,owner:()=>owner,now:()=>clock,calendar,fetch:fetcher,quoteFresh:()=>clock===initial,exitPlan:(code,scenarios)=>api.buildPriceExitPlan(code,rows,scenarios,{...fees,key:feeKey})});
+ await view.refresh();await view.selectPrice('600989');assert.match(doc.getElementById('__price-value').textContent,/20日.*11.00.*60日.*13.31/);
+ assert.match(doc.getElementById('__price-exit-table').textContent,/500 股/);assert.match(doc.getElementById('__price-profit').textContent,/扣费后净盈利/);
+ assert.match(doc.getElementById('__price-reference').textContent,/未经回测验证/);assert.match(doc.getElementById('__price-invalidation').textContent,/9.50/);
+ assert.equal(doc.getElementById('__price-confirm').disabled,false);
+ doc.getElementById('__price-confirm').dispatch('click');await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(items['price:600989'].exit_plan.first_shares,500);assert.equal(items['price:600989'].exit_plan.final_shares,500);
+ assert.match(doc.getElementById('__price-saved').textContent,/11.00.*500 股.*13.31.*500 股/);
+ rows=[{'买入价':9,'股数':800}];view.render();assert.match(doc.getElementById('__price-saved').textContent,/需复核/);
+ rows=[{'买入价':9,'股数':1000}];feeKey='changed';view.render();assert.match(doc.getElementById('__price-saved').textContent,/需复核/);feeKey='default';
+ // 旧版单价可以读取，但绝不冒充新模型或完整退出计划。
+ await view.confirmations.save('price:600989',{snapshot_id:target.snapshot_id,as_of:target.as_of,confirmed_at:new Date(clock).toISOString(),code:target.code,target_price:12});view.render();assert.match(doc.getElementById('__price-saved').textContent,/旧版历史参考.*12.00.*不是预测/);
+ target.model.slope_daily=Math.log(1.2)/20;applyModel();target.snapshot_id='b'.repeat(64);await view.selectPrice('600989');assert.match(doc.getElementById('__price-saved').textContent,/12.00.*需重新测算/);
+ rows=[{'买入价':12,'股数':1000}];view.render();assert.match(doc.getElementById('__price-value').textContent,/17.28/);assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.match(doc.getElementById('__price-profit').textContent,/至少一档扣费后不盈利/);
+ rows=[];view.render();assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.match(doc.getElementById('__price-exit-table').textContent,/待核验/);assert.match(doc.getElementById('__price-profit').textContent,/待补录/);
+ rows=[{'买入价':9,'股数':1000}];
+ target.plan_available=false;target.plan_errors=['未形成上升排列'];target.model.ma20=10.1;target.model.invalidation_price=10.1;await view.selectPrice('600989');assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.match(doc.getElementById('__price-profit').textContent,/暂无可用.*未形成上升排列/);
+ target.plan_available=true;target.plan_errors=[];target.model.ma20=9.5;target.model.invalidation_price=9.5;await view.selectPrice('600989');
+ const baseline=structuredClone(target);
+ for(const change of [x=>x.scenarios[0].low=null,x=>x.scenarios[0].low=99,x=>x.model.volatility_daily=-1,x=>x.plan_available=false,x=>x.schema_version=1,x=>x.scenarios[1].horizon=20,x=>{x.scenarios[0].price=500;x.scenarios[0].low=490;x.scenarios[0].high=510;}]){
+  Object.assign(target,structuredClone(baseline));change(target);await view.selectPrice('600989');assert.equal(doc.getElementById('__price-value').textContent,'—');assert.equal(doc.getElementById('__price-confirm').disabled,true);
+ }
+ Object.assign(target,baseline);await view.selectPrice('600989');
+ clock=initial+60000;view.render();assert.equal(doc.getElementById('__price-value').textContent,'—','行情过期时不能继续确认旧价格');assert.equal(doc.getElementById('__price-exit-table').textContent,'');clock=initial;
  target.status='unavailable';target.errors=['历史不足60日'];target.target_price=null;await view.selectPrice('600989');assert.equal(doc.getElementById('__price-value').textContent,'—');assert.match(doc.getElementById('__price-reason').textContent,/历史不足/);
  owner=null;view.render();assert.equal(Object.keys(view.confirmations.state.items).length,0);
  const safeButton=doc.createElement('button');safeButton.setAttribute('data-reference-code','000538');doc.querySelector('main').appendChild(safeButton);
@@ -155,11 +176,13 @@ async function exercise(create, label) {
  console.log(label+': market evidence, source failures, ownership, frozen price and unavailable states passed');
 }
 const actorFactories=[api.createMarketResearch];
+const exitFactories=[api.buildPriceExitPlan];
 await exercise(api.createMarketResearch,'module');
 for(const runtime of browserTestRuntimes(import.meta.url)){
  const context={module:{exports:{}},window:{},console,Date,TextEncoder,TextDecoder,AbortSignal,Response,crypto:webcrypto};
  runInNewContext(readFileSync(runtime.file,'utf8'),context);
  actorFactories.push(context.module.exports.createMarketResearch);
+ exitFactories.push(context.module.exports.buildPriceExitPlan);
  await exercise(context.module.exports.createMarketResearch,runtime.file);
 }
 
@@ -182,4 +205,22 @@ for(const create of actorFactories){
  assert.equal(controller.state.actor,b);assert.equal(Object.keys(controller.state.items).length,0);
  server='alice';assert.equal(await controller.save('market',{snapshot_id:fixture.snapshot_id,as_of:fixture.as_of,confirmed_at:new Date(initial).toISOString(),category:'broad'}),false);
  assert.equal(writes,0);assert.equal(controller.state.loaded,false);
+}
+
+// 小额交易每档独立最低佣金，批次成本分摊后合计守恒；不能拆卖不足一手的余股。
+for(const build of exitFactories){
+ const fees={buy:x=>Math.max(5,x*.00025)+x*.00001,sell:x=>Math.max(5,x*.00025)+x*.00051,key:'default'};
+ const scenarios=[{price:11},{price:12}];
+ const plan=build('600989',[{'买入价':10,'股数':400}],scenarios,fees);
+ assert.equal(plan.available,true);assert.equal(plan.stages[0].shares,200);assert.equal(plan.stages[1].shares,200);
+ assert.equal(plan.stages[0].sell_fee,6.12);assert.equal(plan.stages[1].sell_fee,6.22);assert.equal(plan.net_total,582.62);
+ assert.equal(Math.round((plan.stages[0].allocated_cost+plan.stages[1].allocated_cost)*100),400504);
+ assert.equal(build('600989',[{'买入价':10,'股数':100}],scenarios,fees).available,false);
+ const odd=build('600989',[{'买入价':10,'股数':550}],scenarios,fees);assert.equal(odd.stages[0].shares,200);assert.equal(odd.stages[1].shares,350);
+ assert.equal(build('688001',[{'买入价':10,'股数':300}],scenarios,fees).available,false);
+ assert.equal(build('688001',[{'买入价':10,'股数':500}],scenarios,fees).stages[0].shares,250);
+ const lots=build('600989',[{'买入价':9,'股数':200},{'买入价':10,'股数':200}],scenarios,fees);
+ assert.equal(lots.cost_basis,3810.04);assert.equal(lots.net_total,777.62);
+ for(const rows of [[],[{'买入价':null,'股数':400}],[{'买入价':10,'股数':null}],[{'买入价':10,'股数':400.5}]]) assert.equal(build('600989',rows,scenarios,fees).available,null);
+ assert.equal(build('600989',[{'买入价':12,'股数':400}],scenarios,fees).available,false);
 }

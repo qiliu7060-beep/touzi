@@ -1246,6 +1246,54 @@ async function readMarketReferenceResponse(response, maximum = 65536) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 
+// 只测算计划，不写成交；买入费用逐笔归集，卖出费用每档独立计算。
+function buildPriceExitPlan(code, rows, scenarios, fees) {
+  const unknown = text => ({ available: null, text, stages: [] });
+  if (!rows.length) return unknown('未录入个人成本与股数；候选价格可查看，卖出股数及扣费后盈利待补录');
+  let shares = 0, outlay = 0;
+  for (const row of rows) {
+    const buy = Number(row['买入价']), count = Number(row['股数']);
+    if (!Number.isFinite(buy) || buy <= 0 || !Number.isSafeInteger(count) || count <= 0) return unknown('同股持仓有成本或股数缺失，卖出数量与盈利待核验');
+    const amount = buy * count, fee = fees.buy(amount);
+    if (!Number.isFinite(fee) || fee < 0) return unknown('买入费用参数无效，盈利待核验');
+    outlay += amount + fee; shares += count;
+  }
+  if (!Number.isSafeInteger(shares) || !Number.isFinite(outlay) || outlay <= 0) return unknown('持仓合计无效，待核验');
+  const star = code.startsWith('688');
+  const first = star ? Math.floor(shares / 2) : Math.floor(shares / 2 / 100) * 100;
+  if (first < (star ? 200 : 100)) return { available: false, text: '持仓 ' + shares + ' 股，不足以按本方案拆成两档；首档须满足' + (star ? '科创板200股最低申报数量' : '100股整手数量') + '，请另定退出数量', stages: [], total_shares: shares };
+  const counts = [first, shares - first], stages = [];
+  const cost = Math.round(outlay * 100) / 100;
+  let allocated = 0;
+  for (let i = 0; i < 2; i++) {
+    const price = scenarios?.[i]?.price;
+    if (!Number.isFinite(price) || price <= 0) return unknown('候选价格无效，待重新测算');
+    const gross = Math.round(price * counts[i] * 100) / 100, sellFee = fees.sell(gross);
+    if (!Number.isFinite(sellFee) || sellFee < 0) return unknown('卖出费用参数无效，盈利待核验');
+    const charge = Math.round(sellFee * 100) / 100;
+    const allocatedCost = i === 0 ? Math.round(cost * counts[i] / shares * 100) / 100 : cost - allocated;
+    allocated += allocatedCost;
+    const cash = Math.round((gross - charge) * 100) / 100;
+    stages.push({ price, shares: counts[i], remaining: i ? 0 : counts[1], sell_fee: charge, cash, allocated_cost: allocatedCost, net: Math.round((cash - allocatedCost) * 100) / 100 });
+  }
+  const available = stages.every(x => x.net > 0);
+  return { available, text: available ? '按当前录入持仓及费率测算；首档约一半（按申报数量取整），第二档卖完剩余。' : '至少一档扣费后不盈利，暂无适合这笔持仓的两档止盈计划', stages,
+    total_shares: shares, cost_basis: cost, fee_key: fees.key,
+    cash_total: stages.reduce((sum, x) => sum + x.cash, 0), net_total: Math.round((stages.reduce((sum, x) => sum + x.cash, 0) - cost) * 100) / 100 };
+}
+
+function validPriceExitConfirmation(plan, finalPrice, code) {
+  const expected = code?.startsWith('688') ? Math.floor(plan?.total_shares / 2) : Math.floor(plan?.total_shares / 2 / 100) * 100;
+  return !!plan && typeof plan === 'object' && !Array.isArray(plan)
+    && Object.keys(plan).sort().join(',') === 'cost_basis,fee_key,final_shares,first_price,first_shares,method,total_shares'
+    && plan.method === 'trend-60-log-20-60-v1' && Number.isFinite(plan.first_price) && plan.first_price > 0 && plan.first_price < finalPrice
+    && [plan.total_shares, plan.first_shares, plan.final_shares].every(x => Number.isSafeInteger(x) && x > 0)
+    && plan.first_shares + plan.final_shares === plan.total_shares
+    && plan.first_shares === expected && expected >= (code?.startsWith('688') ? 200 : 100)
+    && Number.isFinite(plan.cost_basis) && plan.cost_basis > 0
+    && typeof plan.fee_key === 'string' && plan.fee_key.length > 0 && plan.fee_key.length <= 256;
+}
+
 // 异步确认读写以账户代际隔离，切换账户后丢弃旧响应。
 function createReferenceConfirmations(options) {
   const state = { owner: null, actor: '', revision: 0, items: {}, loaded: false, busy: false, error: '' }; let generation = 0;
@@ -1257,7 +1305,8 @@ function createReferenceConfirmations(options) {
     return Number.isSafeInteger(value?.revision) && value.revision >= 0 && value.items && typeof value.items === 'object' && !Array.isArray(value.items)
       && Object.keys(value.items).length <= 101 && Object.entries(value.items).every(([key, item]) => item && /^[a-f0-9]{64}$/.test(item.snapshot_id)
         && marketReferenceDate(item.as_of) && marketReferenceStamp(item.confirmed_at, options.now())
-        && (key === 'market' ? Object.hasOwn(MARKET_REGIME_LABELS, item.category) : /^price:[036]\d{5}$/.test(key) && item.code === key.slice(6) && Number.isFinite(item.target_price) && item.target_price > 0));
+        && (key === 'market' ? Object.hasOwn(MARKET_REGIME_LABELS, item.category) : /^price:[036]\d{5}$/.test(key) && item.code === key.slice(6) && Number.isFinite(item.target_price) && item.target_price > 0
+          && (item.exit_plan === undefined || validPriceExitConfirmation(item.exit_plan, item.target_price, item.code))));
   }
   async function load() {
     const version = reset(); if (!state.owner || state.loaded || state.busy) return;
@@ -1341,7 +1390,7 @@ function createMarketResearch(doc, options) {
   });
   if (main && /(?:pick|my)\.html$/.test(options.path || '')) {
     priceHost = doc.createElement('section'); priceHost.id = '__price-reference'; priceHost.className = 'card'; main.insertBefore(priceHost, main.firstChild);
-    researchNode(doc, priceHost, 'h2', '', '单股止盈参考价');
+    researchNode(doc, priceHost, 'h2', '', '单股趋势情景与两档止盈');
     const form = researchNode(doc, priceHost, 'form', '__price-form'), label = researchNode(doc, form, 'label', '', '股票代码 ');
     nodes.code = researchNode(doc, label, 'input', '__price-code'); nodes.code.type = 'text'; nodes.code.maxLength = 6; nodes.code.setAttribute('inputmode', 'numeric');
     const button = researchNode(doc, form, 'button', '', '查看参考价'); button.type = 'submit';
@@ -1349,16 +1398,23 @@ function createMarketResearch(doc, options) {
     const selected = researchNode(doc, priceHost, 'button', '__price-selected', '查看当前所选股票'); selected.type = 'button'; selected.addEventListener('click', () => selectPrice(options.selectedCode?.() || ''));
     nodes.price = researchNode(doc, priceHost, 'p', '__price-value'); nodes.price.style.fontSize = '22px'; nodes.price.style.fontWeight = '700';
     nodes.priceReason = researchNode(doc, priceHost, 'p', '__price-reason'); nodes.profit = researchNode(doc, priceHost, 'p', '__price-profit');
-    nodes.priceConfirm = researchNode(doc, priceHost, 'button', '__price-confirm', '保存此参考价'); nodes.priceConfirm.type = 'button';
+    const scroll = researchNode(doc, priceHost, 'div', ''); scroll.style.overflowX = 'auto';
+    nodes.priceTable = researchNode(doc, scroll, 'table', '__price-exit-table'); nodes.priceTable.style.minWidth = '760px';
+    nodes.invalidation = researchNode(doc, priceHost, 'p', '__price-invalidation');
+    nodes.priceConfirm = researchNode(doc, priceHost, 'button', '__price-confirm', '保存两档情景计划'); nodes.priceConfirm.type = 'button';
     nodes.priceSaved = researchNode(doc, priceHost, 'p', '__price-saved');
     nodes.priceConfirm.addEventListener('click', async () => {
       if (!usablePrice()) return;
-      const value = state.price;
-      await confirmations.save('price:' + value.code, { snapshot_id: value.snapshot_id, as_of: value.as_of, confirmed_at: new Date(now()).toISOString(), code: value.code, target_price: value.target_price }); render();
+      const value = state.price, plan = exitPlan();
+      if (plan?.available !== true) return;
+      await confirmations.save('price:' + value.code, { snapshot_id: value.snapshot_id, as_of: value.as_of, confirmed_at: new Date(now()).toISOString(), code: value.code, target_price: value.target_price,
+        exit_plan: { method: value.method, first_price: value.scenarios[0].price, total_shares: plan.total_shares, first_shares: plan.stages[0].shares, final_shares: plan.stages[1].shares, cost_basis: plan.cost_basis, fee_key: plan.fee_key } }); render();
     });
-    researchNode(doc, priceHost, 'p', '', '采用前60个有效交易日高点。盈利是达到参考价的情景测算，实际成交以交易结果为准。');
+    researchNode(doc, priceHost, 'p', '', '未经回测验证，不保证达到候选价。20／60是未来交易日期限，不是历史高点。假设近期趋势与波动延续；区间为波动情景范围，不是置信区间或目标命中概率。盈利假设两档均按候选价成交，未计滑点；确认只保存计划，实际交易后须更新持仓再复核。');
   }
-  function usablePrice() { const x = state.price; const profit = x && options.profit?.(x.code, x.target_price); return !!x && profit?.positive !== false && x.status === 'ok' && !state.priceError && x.as_of === marketReferenceDay(now(), options.calendar) && x.code === state.priceCode && !!options.quoteFresh?.({price:x.reference_price,quote_ts:x.quote_at},now()); }
+  function freshPrice() { const x = state.price; return !!x && x.status === 'ok' && !state.priceError && x.as_of === marketReferenceDay(now(), options.calendar) && x.code === state.priceCode && !!options.quoteFresh?.({price:x.reference_price,quote_ts:x.quote_at},now()); }
+  function exitPlan() { return state.price?.status === 'ok' ? options.exitPlan?.(state.price.code, state.price.scenarios) : null; }
+  function usablePrice() { return freshPrice() && state.price.plan_available && exitPlan()?.available === true; }
   function render() {
     confirmations.reset(); const value = state.value, fresh = value && !state.error && value.as_of === marketReferenceDay(now(), options.calendar);
     if (marketHost) {
@@ -1385,13 +1441,29 @@ function createMarketResearch(doc, options) {
       nodes.confirmState.textContent = confirmations.state.error || (!confirmations.state.owner ? '登录后可保存个人确认' : saved ? '个人确认：' + MARKET_REGIME_LABELS[saved.category] + ' · ' + saved.as_of + (fresh && saved.snapshot_id === value?.snapshot_id ? '（对应当前证据）' : '（需复核）') : '尚未确认本次行情');
     }
     if (priceHost) {
-      const price = state.price;
-      nodes.price.textContent = state.priceLoading ? '正在测算…' : usablePrice() ? price.code + ' · ¥' + price.target_price.toFixed(2) : '—';
-      nodes.priceReason.textContent = state.priceError || (price ? '数据日 ' + (price.as_of || '未知') + '；窗口 ' + (price.window_start || '未知') + ' 至 ' + (price.window_end || '未知') + '；高点日 ' + (price.high_date || '未知') + '；' + price.errors.join('；') + (!usablePrice() && price.status === 'ok' ? '参考已过期，需重新测算' : '') : '输入代码，或从持仓中选择股票');
-      nodes.profit.textContent = price?.status === 'ok' && options.profit ? options.profit(price.code, price.target_price).text : '';
+      const price = state.price, plan = exitPlan(), current = freshPrice();
+      const money = value => Number.isFinite(value) ? '¥' + value.toFixed(2) : '—';
+      nodes.price.textContent = state.priceLoading ? '正在测算…' : current ? price.code + ' · 20日 ' + money(price.scenarios[0].price) + ' / 60日 ' + money(price.scenarios[1].price) : '—';
+      nodes.priceReason.textContent = state.priceError || (price ? '数据日 ' + (price.as_of || '未知') + '；拟合窗口 ' + (price.window_start || '未知') + ' 至 ' + (price.window_end || '未知') + '；' + price.errors.join('；') + (price.status === 'ok' ? !current ? '数据已过期，需重新测算' : '依据：最近60个有效收盘价的对数线性趋势，日趋势 ' + ((Math.exp(price.model.slope_daily) - 1) * 100).toFixed(3) + '%；日波动 ' + (price.model.volatility_daily * 100).toFixed(2) + '%；以收盘 ' + money(price.model.anchor_price) + ' 推算，当前源报价 ' + money(price.reference_price) : '') : '输入代码，或从持仓中选择股票');
+      nodes.priceTable.textContent = '';
+      if (current) {
+        const header = researchNode(doc, researchNode(doc, nodes.priceTable, 'thead'), 'tr');
+        for (const title of ['期限／动作', '候选价', '波动情景区间', '卖出股数', '卖后剩余', '卖出费用', '预计到账', '分摊买入含费成本', '扣费后盈利']) researchNode(doc, header, 'th', '', title);
+        const body = researchNode(doc, nodes.priceTable, 'tbody');
+        price.scenarios.forEach((scenario, i) => {
+          const stage = plan?.stages[i], row = researchNode(doc, body, 'tr');
+          for (const text of [(i ? '未来60日／卖完剩余' : '未来20日／约卖一半'), money(scenario.price), money(scenario.low) + '～' + money(scenario.high), stage ? stage.shares + ' 股' : '待核验', stage ? stage.remaining + ' 股' : '—', money(stage?.sell_fee), money(stage?.cash), money(stage?.allocated_cost), money(stage?.net)]) researchNode(doc, row, 'td', '', text);
+        });
+      }
+      nodes.profit.textContent = current ? (price.plan_available ? '' : '暂无可用的向上止盈计划：' + price.plan_errors.join('；') + '。') + (plan?.text || '个人持仓尚未加载，数量与盈利待核验') + (Number.isFinite(plan?.net_total) ? ' 两档合计预计到账 ' + money(plan.cash_total) + '，扣费后净盈利 ' + money(plan.net_total) : '') : '';
+      nodes.invalidation.textContent = current ? '失效条件：收盘跌破当前20日均线 ' + money(price.model.invalidation_price) + '、趋势转为非正、报价或复权基准失效、持仓或费率变化时须重算；超过对应期限未达价也须重算。候选价不等于触价保证，未来途中触价也不等于期末价格。' : '';
       nodes.priceConfirm.disabled = !usablePrice() || !confirmations.state.loaded || confirmations.state.busy;
       const saved = confirmations.state.items['price:' + state.priceCode];
-      nodes.priceSaved.textContent = confirmations.state.error || (saved ? '已保存参考：¥' + saved.target_price.toFixed(2) + ' · ' + saved.as_of + (usablePrice() && saved.snapshot_id === price?.snapshot_id ? '' : '（需复核）') : '尚未保存参考价');
+      const matching = usablePrice() && saved?.snapshot_id === price?.snapshot_id && saved?.exit_plan
+        && saved.target_price === price.target_price && saved.exit_plan.first_price === price.scenarios[0].price
+        && saved.exit_plan.first_shares === plan.stages[0].shares && saved.exit_plan.final_shares === plan.stages[1].shares
+        && plan?.total_shares === saved.exit_plan.total_shares && plan.cost_basis === saved.exit_plan.cost_basis && plan.fee_key === saved.exit_plan.fee_key;
+      nodes.priceSaved.textContent = confirmations.state.error || (saved ? saved.exit_plan ? '已保存情景计划：20日 ' + money(saved.exit_plan.first_price) + ' 卖 ' + saved.exit_plan.first_shares + ' 股；60日 ' + money(saved.target_price) + ' 卖剩余 ' + saved.exit_plan.final_shares + ' 股 · ' + saved.as_of + (matching ? '' : '（需复核，不能当作当前可执行数量）') : '旧版历史参考：' + money(saved.target_price) + ' · ' + saved.as_of + '（不是预测，需重新测算）' : '尚未保存两档计划');
     }
   }
   async function refresh(force = false) {
@@ -1414,19 +1486,40 @@ function createMarketResearch(doc, options) {
     try {
       const response = await options.fetch((options.cloud ? '' : 'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site') + '/api/price-target?code=' + code, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) });
       const value = await readMarketReferenceResponse(response.status === 503 ? new Response(response.body, { status: 200, headers: response.headers }) : response);
-      if (value.schema_version !== 1 || value.kind !== 'touzi-price-target-v1' || value.code !== code || !['ok', 'unavailable'].includes(value.status)
+      if (value.schema_version !== 2 || value.kind !== 'touzi-price-target-v2' || value.code !== code || !['ok', 'unavailable'].includes(value.status)
         || !Array.isArray(value.errors) || value.errors.length > 20 || value.errors.some(x => typeof x !== 'string' || x.length > 1000)
         || value.status === 'ok' && (!/^[a-f0-9]{64}$/.test(value.snapshot_id) || !Number.isFinite(value.target_price) || !Number.isFinite(value.reference_price)
-          || value.reference_price <= 0 || value.target_price <= value.reference_price || !marketReferenceDate(value.as_of) || value.as_of > marketReferenceDay(now(), options.calendar)
+          || value.reference_price <= 0 || value.target_price <= 0 || !marketReferenceDate(value.as_of) || value.as_of > marketReferenceDay(now(), options.calendar)
           || !marketReferenceStamp(value.quote_at, now()) || !options.quoteFresh?.({price:value.reference_price,quote_ts:value.quote_at},now())
-          || !marketReferenceDate(value.window_start) || !marketReferenceDate(value.window_end) || !marketReferenceDate(value.high_date)
-          || value.window_start > value.high_date || value.high_date > value.window_end || value.window_end >= value.as_of
-          || value.errors.length || value.method !== 'prior-60-high-v1' || value.basis !== 'qfq-normalized-to-close' || !marketReferenceStamp(value.built_at, now()))) throw new Error('参考价未通过核验');
+          || !marketReferenceDate(value.window_start) || !marketReferenceDate(value.window_end)
+          || value.window_start >= value.window_end || value.window_end !== value.as_of
+          || value.errors.length || value.method !== 'trend-60-log-20-60-v1' || value.basis !== 'qfq-normalized-to-close' || !marketReferenceStamp(value.built_at, now())
+          || !validScenarios(value))) throw new Error('参考价未通过核验');
       if (current !== requestId) return false; state.price = value; return true;
     } catch { if (current === requestId) state.priceError = '参考价来源暂不可用，请稍后重试'; return false; }
     finally { if (current === requestId) { state.priceLoading = false; render(); } }
   }
   render(); return { state, confirmations, refresh, render, selectPrice };
+}
+
+function validScenarios(value) {
+  const positive = x => Number.isFinite(x) && x > 0 && x < 1000000;
+  const model = value.model;
+  if (!model || model.sample_days !== 60 || !Number.isFinite(model.slope_daily) || !Number.isFinite(model.volatility_daily) || model.volatility_daily < 0
+    || ![model.anchor_price, model.ma20, model.ma60, model.invalidation_price].every(positive)
+    || model.invalidation_price !== model.ma20 || typeof value.plan_available !== 'boolean'
+    || !Array.isArray(value.plan_errors) || value.plan_errors.length > 20 || value.plan_errors.some(x => typeof x !== 'string' || x.length > 1000)
+    || !Array.isArray(value.scenarios) || value.scenarios.length !== 2) return false;
+  if (!value.scenarios.every((x, i) => x && x.horizon === (i ? 60 : 20) && [x.price, x.low, x.high].every(positive) && x.low <= x.price && x.price <= x.high)) return false;
+  const cents = x => Math.round(x * 100) / 100;
+  if (!value.scenarios.every(x => {
+    const center = model.anchor_price * Math.exp(model.slope_daily * x.horizon), width = model.volatility_daily * Math.sqrt(x.horizon);
+    return x.price === cents(center) && x.low === cents(center * Math.exp(-width)) && x.high === cents(center * Math.exp(width));
+  })) return false;
+  const [first, final] = value.scenarios;
+  const available = model.slope_daily > 0 && model.anchor_price > model.ma20 && model.ma20 > model.ma60
+    && first.price > Math.max(value.reference_price, model.anchor_price) && final.price > first.price;
+  return value.target_price === final.price && value.plan_available === available && (available ? !value.plan_errors.length : value.plan_errors.length > 0);
 }
   // MARKET_CALENDAR_END
 
@@ -1507,17 +1600,10 @@ function createMarketResearch(doc, options) {
       fetch: function (url, init) { return fetch(url, init); },
       quoteFresh: function (quote, now) { return calendarQuoteFresh(quote, now, MARKET_CALENDAR); },
       selectedCode: function () { var el = document.getElementById('__financialcode'); return el && el.value || ''; },
-      profit: function (stockCode, target) {
+      exitPlan: function (stockCode, scenarios) {
         var rows = LEDGER.filter(function (h) { return String(h['代码']) === stockCode; });
-        if (!rows.length) return { text: '未录入个人成本与股数，仅显示历史高点参考', positive: null };
-        var outlay = 0, shares = 0;
-        for (var i = 0; i < rows.length; i++) {
-          var buy = Number(rows[i]['买入价']), count = Number(rows[i]['股数']);
-          if (!(buy > 0) || !(count > 0) || !isFinite(buy) || !isFinite(count)) return { text: '同股持仓有成本或股数缺失，情景盈利待核验', positive: null };
-          var amount = buy * count; outlay += amount + buyFees(amount); shares += count;
-        }
-        var gross = target * shares, net = gross - sellFees(gross) - outlay;
-        return { text: (net > 0 ? '若全部以该价卖出，扣费后情景净盈利 ¥' : '该历史参考价未提供正的扣费后盈利空间，需复核。情景净盈亏 ¥') + net.toFixed(2), positive: net > 0 };
+        return buildPriceExitPlan(stockCode, rows, scenarios, { buy: buyFees, sell: sellFees,
+          key: JSON.stringify([FEES.commission_rate == null ? .00025 : FEES.commission_rate, FEES.commission_min == null ? 5 : FEES.commission_min, FEES.stamp_duty_rate == null ? .0005 : FEES.stamp_duty_rate, FEES.transfer_fee_rate == null ? .00001 : FEES.transfer_fee_rate]) });
       }
     });
     MARKET_RESEARCH.refresh();
@@ -3111,6 +3197,7 @@ function createMarketResearch(doc, options) {
     module.exports.closePublicChanges = closePublicChanges;
     module.exports.createMacroEnvironment = createMacroEnvironment;
     module.exports.createMarketResearch = createMarketResearch;
+    module.exports.buildPriceExitPlan = buildPriceExitPlan;
     module.exports.validateMarketEnvironment = validateMarketEnvironment;
     module.exports.validateInvestmentContext = validateInvestmentContext;
   }
