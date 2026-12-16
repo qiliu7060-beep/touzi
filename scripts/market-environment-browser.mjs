@@ -342,12 +342,9 @@ export function createMarketResearch(doc, options) {
     } catch { state.error = '来源更新失败，保留原日期待复核'; return false; }
     finally { state.loading = false; render(); }
   }
-  async function selectPrice(raw) {
-    if (priceHost) priceHost.open = true;
-    const code = String(raw || '').trim();
-    if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { state.priceError = '请输入支持的沪深A股六位代码'; render(); return false; }
-    const current = ++requestId; state.priceCode = code; state.price = null; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();
-    try {
+  // 持仓表复用同一价格验证，仅缓存公开情景；私人股数和盈亏每次从当前台账计算。
+  const holdingPrices = new Map(); let holdingLoading = false;
+  async function readPrice(code) {
       const response = await options.fetch((options.cloud ? '' : 'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site') + '/api/price-target?code=' + code, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) });
       const value = await readMarketReferenceResponse(response.status === 503 ? new Response(response.body, { status: 200, headers: response.headers }) : response);
       if (value.schema_version !== 2 || value.kind !== 'touzi-price-target-v2' || value.code !== code || !['ok', 'unavailable'].includes(value.status)
@@ -359,11 +356,51 @@ export function createMarketResearch(doc, options) {
           || value.window_start >= value.window_end || value.window_end !== value.as_of
           || value.errors.length || value.method !== 'trend-60-log-20-60-v1' || value.basis !== 'qfq-normalized-to-close' || !marketReferenceStamp(value.built_at, now())
           || !validScenarios(value))) throw new Error('参考价未通过核验');
-      if (current !== requestId) return false; state.price = value; return true;
-    } catch { if (current === requestId) state.priceError = '参考价来源暂不可用，请稍后重试'; return false; }
+    return value;
+  }
+  function priceReference(code) {
+    const item = holdingPrices.get(code);
+    if (!item) return { loading: false, value: null, fresh: false, plan: null, error: '' };
+    const value = item.value;
+    const fresh = !item.error && value?.status === 'ok' && value.as_of === marketReferenceDay(now(), options.calendar)
+      && !!options.quoteFresh?.({price:value.reference_price,quote_ts:value.quote_at},now());
+    return { ...item, fresh, plan: fresh ? options.exitPlan?.(code,value.scenarios) : null };
+  }
+  async function loadHoldingPrices(codes) {
+    if (holdingLoading || doc.hidden) return false;
+    const pending = [...new Set(codes)].filter(code => /^(?:6\d{5}|[03]\d{5})$/.test(code)).slice(0,100)
+      .filter(code => !holdingPrices.has(code) || now() - holdingPrices.get(code).attempt_at >= 300000);
+    if (!pending.length) return false;
+    holdingLoading = true;
+    async function worker() {
+      for (;;) {
+        if (doc.hidden) return;
+        const code = pending.shift(); if (!code) return;
+        holdingPrices.set(code,{value:null,error:'',loading:true,attempt_at:now()});
+        try { const value = await readPrice(code); holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()}); }
+        catch { holdingPrices.set(code,{value:null,error:'止盈参考来源暂不可用，请稍后重试',loading:false,attempt_at:now()}); }
+        options.onPriceChange?.(code);
+      }
+    }
+    try { await Promise.all([worker(),worker()]); return true; }
+    finally { holdingLoading = false; }
+  }
+  async function selectPrice(raw) {
+    if (priceHost) priceHost.open = true;
+    const code = String(raw || '').trim();
+    if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { state.priceError = '请输入支持的沪深A股六位代码'; render(); return false; }
+    const current = ++requestId; state.priceCode = code; state.price = null; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();
+    try {
+      const value = await readPrice(code);
+      if (current !== requestId) return false; state.price = value;
+      holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()});options.onPriceChange?.(code);return true;
+    } catch { if (current === requestId) {
+      state.priceError = '参考价来源暂不可用，请稍后重试';
+      holdingPrices.set(code,{value:null,error:state.priceError,loading:false,attempt_at:now()});options.onPriceChange?.(code);
+    } return false; }
     finally { if (current === requestId) { state.priceLoading = false; render(); } }
   }
-  render(); return { state, confirmations, refresh, render, selectPrice };
+  render(); return { state, confirmations, refresh, render, selectPrice, priceReference, loadHoldingPrices };
 }
 
 function validScenarios(value) {

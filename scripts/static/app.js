@@ -1482,12 +1482,9 @@ function createMarketResearch(doc, options) {
     } catch { state.error = '来源更新失败，保留原日期待复核'; return false; }
     finally { state.loading = false; render(); }
   }
-  async function selectPrice(raw) {
-    if (priceHost) priceHost.open = true;
-    const code = String(raw || '').trim();
-    if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { state.priceError = '请输入支持的沪深A股六位代码'; render(); return false; }
-    const current = ++requestId; state.priceCode = code; state.price = null; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();
-    try {
+  // 持仓表复用同一价格验证，仅缓存公开情景；私人股数和盈亏每次从当前台账计算。
+  const holdingPrices = new Map(); let holdingLoading = false;
+  async function readPrice(code) {
       const response = await options.fetch((options.cloud ? '' : 'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site') + '/api/price-target?code=' + code, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) });
       const value = await readMarketReferenceResponse(response.status === 503 ? new Response(response.body, { status: 200, headers: response.headers }) : response);
       if (value.schema_version !== 2 || value.kind !== 'touzi-price-target-v2' || value.code !== code || !['ok', 'unavailable'].includes(value.status)
@@ -1499,11 +1496,51 @@ function createMarketResearch(doc, options) {
           || value.window_start >= value.window_end || value.window_end !== value.as_of
           || value.errors.length || value.method !== 'trend-60-log-20-60-v1' || value.basis !== 'qfq-normalized-to-close' || !marketReferenceStamp(value.built_at, now())
           || !validScenarios(value))) throw new Error('参考价未通过核验');
-      if (current !== requestId) return false; state.price = value; return true;
-    } catch { if (current === requestId) state.priceError = '参考价来源暂不可用，请稍后重试'; return false; }
+    return value;
+  }
+  function priceReference(code) {
+    const item = holdingPrices.get(code);
+    if (!item) return { loading: false, value: null, fresh: false, plan: null, error: '' };
+    const value = item.value;
+    const fresh = !item.error && value?.status === 'ok' && value.as_of === marketReferenceDay(now(), options.calendar)
+      && !!options.quoteFresh?.({price:value.reference_price,quote_ts:value.quote_at},now());
+    return { ...item, fresh, plan: fresh ? options.exitPlan?.(code,value.scenarios) : null };
+  }
+  async function loadHoldingPrices(codes) {
+    if (holdingLoading || doc.hidden) return false;
+    const pending = [...new Set(codes)].filter(code => /^(?:6\d{5}|[03]\d{5})$/.test(code)).slice(0,100)
+      .filter(code => !holdingPrices.has(code) || now() - holdingPrices.get(code).attempt_at >= 300000);
+    if (!pending.length) return false;
+    holdingLoading = true;
+    async function worker() {
+      for (;;) {
+        if (doc.hidden) return;
+        const code = pending.shift(); if (!code) return;
+        holdingPrices.set(code,{value:null,error:'',loading:true,attempt_at:now()});
+        try { const value = await readPrice(code); holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()}); }
+        catch { holdingPrices.set(code,{value:null,error:'止盈参考来源暂不可用，请稍后重试',loading:false,attempt_at:now()}); }
+        options.onPriceChange?.(code);
+      }
+    }
+    try { await Promise.all([worker(),worker()]); return true; }
+    finally { holdingLoading = false; }
+  }
+  async function selectPrice(raw) {
+    if (priceHost) priceHost.open = true;
+    const code = String(raw || '').trim();
+    if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { state.priceError = '请输入支持的沪深A股六位代码'; render(); return false; }
+    const current = ++requestId; state.priceCode = code; state.price = null; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();
+    try {
+      const value = await readPrice(code);
+      if (current !== requestId) return false; state.price = value;
+      holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()});options.onPriceChange?.(code);return true;
+    } catch { if (current === requestId) {
+      state.priceError = '参考价来源暂不可用，请稍后重试';
+      holdingPrices.set(code,{value:null,error:state.priceError,loading:false,attempt_at:now()});options.onPriceChange?.(code);
+    } return false; }
     finally { if (current === requestId) { state.priceLoading = false; render(); } }
   }
-  render(); return { state, confirmations, refresh, render, selectPrice };
+  render(); return { state, confirmations, refresh, render, selectPrice, priceReference, loadHoldingPrices };
 }
 
 function validScenarios(value) {
@@ -2002,6 +2039,7 @@ function createHoldingPolicy(doc,options) {
       owner: function () { return 'local'; }, storage: W.localStorage,
       fetch: function (url, init) { return fetch(url, init); },
       quoteFresh: function (quote, now) { return calendarQuoteFresh(quote, now, MARKET_CALENDAR); },
+      onPriceChange: function () { renderLive(); },
       selectedCode: function () { var el = document.getElementById('__financialcode'); return el && el.value || ''; },
       exitPlan: function (stockCode, scenarios) {
         var rows = LEDGER.filter(function (h) { return String(h['代码']) === stockCode; });
@@ -2010,6 +2048,9 @@ function createHoldingPolicy(doc,options) {
       }
     });
     MARKET_RESEARCH.refresh();
+    if (/(?:^|\/)my\.html$/.test((W.location && W.location.pathname) || '')) {
+      MARKET_RESEARCH.loadHoldingPrices(LEDGER.map(function (h) { return String(h['代码']); }));
+    }
   }
   W.__referencePrice = function (stockCode) {
     refreshMarketResearch();
@@ -2070,7 +2111,7 @@ function createHoldingPolicy(doc,options) {
       netIn: op.side === 'sell' && op.amount !== null && op.fee !== null ? op.amount - op.fee : null,
       net_profit: op.net_pnl, net_profit_pct: op.net_pnl !== null && op.cost_allocated > 0 ? op.net_pnl / op.cost_allocated * 100 : null,
       afterShares: op.remaining_shares, afterWeight: op.weight_after === null ? null : op.weight_after * 100,
-      operationAmount: op.amount, operationFee: op.fee, policy: d };
+      operationAmount: op.amount, operationFee: op.fee, operation_price: op.side === 'buy' || op.side === 'sell' ? price : null, policy: d };
   }
 
   var INVESTMENT_VIEW = null;
@@ -2612,7 +2653,7 @@ function createHoldingPolicy(doc,options) {
         price: r.price, mv: r.mv, pnl: r.pnl, pnl_pct: r.pnl_pct, net_profit: r.net_profit,
         net_profit_pct: r.net_profit_pct, decision_note: r.decision_note,
         afterShares: r.afterShares, afterWeight: r.afterWeight, operationAmount: r.operationAmount,
-        operationFee: r.operationFee, netIn: r.netIn
+        operationFee: r.operationFee, operation_price: r.operation_price, netIn: r.netIn
       };
     }
     var s = summarize(rows);
@@ -2768,20 +2809,48 @@ function createHoldingPolicy(doc,options) {
     }
   }
 
+  function holdingPriceReferenceHTML(code) {
+    if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { return '止盈情景仅支持沪深A股'; }
+    var reference = MARKET_RESEARCH && MARKET_RESEARCH.priceReference(code);
+    if (!reference || reference.loading) { return '止盈情景测算中…'; }
+    var value = reference.value;
+    if (reference.error) { return esc(reference.error); }
+    if (!value || value.status !== 'ok') { return esc(value && value.errors.join('；') || '暂无止盈参考数据'); }
+    if (!reference.fresh) { return '历史情景已过期，请更新后复核'; }
+    var plan = reference.plan;
+    if (!value.plan_available || !plan || plan.available !== true) {
+      return '暂无有效向上止盈方案。20日情景 ¥' + dash(value.scenarios[0].price,2)
+        + '；60日情景 ¥' + dash(value.scenarios[1].price,2) + '。'
+        + esc((value.plan_errors || []).join('；') || plan && plan.text || '持仓数量或成本待核验');
+    }
+    return plan.stages.map(function (stage,i) {
+      return '<p>' + (i ? '60日止盈参考 ¥' : '20日止盈参考 ¥') + dash(value.scenarios[i].price,2)
+        + '：假设卖 ' + stage.shares + ' 股，余 ' + stage.remaining + ' 股；扣费后净盈亏 ¥' + dash(stage.net,2) + '</p>';
+    }).join('') + '<small>数据日 ' + esc(value.as_of) + '；仅情景参考，不自动卖出，不保证达价。</small>';
+  }
+
   function renderLive() {
     var host = document.getElementById('__live');
     if (!host) { return; }
+    var main = host.closest && host.closest('main');
+    if (main) { main.style.maxWidth = 'none'; main.style.width = '100%'; }
     var p = withSummary(buildPayload());
     if (!LEDGER.length) { host.innerHTML = '<tr><td>先录入实际持仓，再补齐每股确认及资金资料。</td></tr>'; return; }
-    var h = ['<tr><th>股票</th><th>参考操作价</th><th>动作与触发条件</th><th>计划股数</th><th>本次估算可操作</th><th>操作后股数</th><th>操作后仓位</th><th>本次金额</th><th>手续费</th><th>预计到账</th><th>本次卖出净盈亏</th></tr>'];
+    var h = ['<tr><th>股票</th><th>现价</th><th>参考操作交易价／止损线</th><th>止盈参考价与分档动作</th><th>动作与触发条件</th><th>计划股数</th><th>本次估算可操作</th><th>操作后股数</th><th>操作后仓位</th><th>本次金额</th><th>手续费</th><th>预计到账</th><th>本次卖出净盈亏</th></tr>'];
     p.rows.forEach(function (r) {
       var d = r.policy, op = d.proposal;
+      var operationPrice = op.side === 'buy' || op.side === 'sell' ? r.price : null;
       h.push('<tr><td><code>' + esc(r.code) + '</code><br>' + esc(r.name)
         + '<br><button type="button" onclick="__holdingSelect(\'' + esc(r.code) + '\')">复核计划</button>'
-        + '<br><button type="button" data-reference-code="' + esc(r.code) + '">预测参考</button></td>'
-        + '<td data-q="' + esc(r.code) + '.price" data-nd="2">' + dash(r.price, 2) + '</td>'
+        + '<br><button type="button" data-reference-code="' + esc(r.code) + '">查看止盈依据</button><p class="small">持有 ' + (r.shares === null ? '待核验' : r.shares + '股') + '</p></td>'
+        + '<td><b data-q="' + esc(r.code) + '.price" data-nd="2">' + dash(r.price, 2) + '</b>'
+        + '<p class="small" style="white-space:normal;min-width:120px">报价时间 <span data-q="' + esc(r.code) + '.quote_ts" data-kind="text">' + esc(d.quote_at || '待报价') + '</span></p></td>'
+        + '<td style="white-space:normal;min-width:170px">' + (operationPrice === null ? '尚无已确认交易动作' : (op.side === 'buy' ? '加仓测算价 ¥' : '卖出测算价 ¥') + '<b data-q="' + esc(r.code) + '.operation_price" data-nd="2">' + dash(operationPrice,2) + '</b>')
+        + '<p class="small">以当前有效报价估算，非挂单或保证成交价。</p><p>10%净亏触发参考 ¥' + dash(d.stops.position10,2)
+        + '</p><p>累计5%亏损触发参考 ' + (d.stops.capital5 === null ? '待填资金与已实现盈亏' : '¥' + dash(d.stops.capital5,2)) + '</p></td>'
+        + '<td style="white-space:normal;min-width:260px;max-width:340px">' + holdingPriceReferenceHTML(r.code) + '</td>'
         + '<td><span class="pill ' + (TONE[r.action] || 'mid') + '">' + esc(r.action) + '</span>'
-        + '<p class="small" style="min-width:240px;white-space:normal" data-q="' + esc(r.code) + '.decision_note" data-kind="text">' + esc(r.decision_note) + '</p></td>'
+        + '<details><summary>规则与待补资料</summary><p class="small" style="min-width:220px;max-width:320px;white-space:normal" data-q="' + esc(r.code) + '.decision_note" data-kind="text">' + esc(r.decision_note) + '</p></details></td>'
         + '<td>' + (op.desired_shares === null ? '待补录' : op.desired_shares + ' 股') + '</td>'
         + '<td>' + (op.shares === null ? '待核验' : op.shares + ' 股') + '</td>'
         + '<td data-q="' + esc(r.code) + '.afterShares" data-nd="0">' + dash(r.afterShares, 0) + '</td>'

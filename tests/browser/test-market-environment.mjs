@@ -162,6 +162,14 @@ async function exercise(create, label) {
  rows=[{'买入价':9,'股数':1000}];
  target.plan_available=false;target.plan_errors=['未形成上升排列'];target.model.ma20=10.1;target.model.invalidation_price=10.1;await view.selectPrice('600989');assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.match(doc.getElementById('__price-profit').textContent,/暂无可用.*未形成上升排列/);
  target.plan_available=true;target.plan_errors=[];target.model.ma20=9.5;target.model.invalidation_price=9.5;await view.selectPrice('600989');
+ const selectedBefore=view.state.priceCode;
+ await view.loadHoldingPrices(['600989','600989','invalid']);
+ assert.equal(view.priceReference('600989').fresh,true);assert.equal(view.priceReference('600989').value.code,'600989');
+ assert.equal(view.state.priceCode,selectedBefore,'后台持仓情景不能切换用户正在查看的股票');
+ assert.ok(view.priceReference('600989').plan.stages.length===2);
+ await view.loadHoldingPrices(['000538']);assert.equal(view.priceReference('000538').fresh,false);
+ assert.ok(view.priceReference('000538').error,'后台情景代码不一致必须拒绝，不能借用另一股票的止盈价');
+ assert.equal(view.state.priceCode,selectedBefore);
  const baseline=structuredClone(target);
  for(const change of [x=>x.scenarios[0].low=null,x=>x.scenarios[0].low=99,x=>x.model.volatility_daily=-1,x=>x.plan_available=false,x=>x.schema_version=1,x=>x.scenarios[1].horizon=20,x=>{x.scenarios[0].price=500;x.scenarios[0].low=490;x.scenarios[0].high=510;}]){
   Object.assign(target,structuredClone(baseline));change(target);await view.selectPrice('600989');assert.equal(doc.getElementById('__price-value').textContent,'—');assert.equal(doc.getElementById('__price-confirm').disabled,true);

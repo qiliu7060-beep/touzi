@@ -7,9 +7,9 @@
   "test-close-browser.mjs": "4199b89a5f26513d824253b81c43376870491e45164100fd0f269394b8f12e2c",
   "test-macro-context.mjs": "035382bb3b0c0a9f4551d81e345023f91f60f7fcbc8343da501f61220884bd44",
   "macro-context-fixture.json": "52f8a3aa3654ac4d3adc17e9f3e2bbe78571a7466f7a2cf7438c13651e976ca9",
-  "test-market-environment.mjs": "bc9b56e8ad8659e6e808f11340e6577753023fc85b9405677a98344593ab65cd",
+  "test-market-environment.mjs": "9d2a643672127531c7e5463667e07494d1adccf364748f170b7cfe4a24423448",
   "market-environment-fixture.json": "b7ea89dfcbbe22b16041afac8f3de08114462590680200b650389a0471c79ba0",
   "test-holding-policy.mjs": "bcbc715e9df4c52f25f97b5a9b5f71ca6aabb2a80125f0752aea97314250d78e",
   "test-holding-policy-browser.mjs": "a67f5959d018792998d006aea9c9d966e45011f17c0b460929888492c7820340",
-  "test-holding-policy-integration.mjs": "c7947335e04289e3c9e5e70fcf888ee783f075266ca93b42893c6716f5aff294"
+  "test-holding-policy-integration.mjs": "45e49e9ce11e127da9f68efa4d6798dfdc3f1a1d0d75580d73f6b94b979cdebb"
 }
