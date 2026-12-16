@@ -250,7 +250,10 @@ export function createMarketResearch(doc, options) {
   });
   if (main && /(?:pick|my)\.html$/.test(options.path || '')) {
     priceHost = doc.createElement('section'); priceHost.id = '__price-reference'; priceHost.className = 'card'; main.insertBefore(priceHost, main.firstChild);
-    researchNode(doc, priceHost, 'h2', '', '单股趋势情景与两档止盈');
+    const priceDetails = researchNode(doc, priceHost, 'details', '__price-details');
+    researchNode(doc, priceDetails, 'summary', '', '预测情景参考（不决定加减仓）');
+    priceHost = priceDetails;
+    researchNode(doc, priceHost, 'p', '', '以下数量和盈利仅用于比较假设情景。持仓动作以七条止损及本次人工复核为准，触及候选价不会自动生成交易。');
     const form = researchNode(doc, priceHost, 'form', '__price-form'), label = researchNode(doc, form, 'label', '', '股票代码 ');
     nodes.code = researchNode(doc, label, 'input', '__price-code'); nodes.code.type = 'text'; nodes.code.maxLength = 6; nodes.code.setAttribute('inputmode', 'numeric');
     const button = researchNode(doc, form, 'button', '', '查看参考价'); button.type = 'submit';
@@ -261,7 +264,7 @@ export function createMarketResearch(doc, options) {
     const scroll = researchNode(doc, priceHost, 'div', ''); scroll.style.overflowX = 'auto';
     nodes.priceTable = researchNode(doc, scroll, 'table', '__price-exit-table'); nodes.priceTable.style.minWidth = '760px';
     nodes.invalidation = researchNode(doc, priceHost, 'p', '__price-invalidation');
-    nodes.priceConfirm = researchNode(doc, priceHost, 'button', '__price-confirm', '保存两档情景计划'); nodes.priceConfirm.type = 'button';
+    nodes.priceConfirm = researchNode(doc, priceHost, 'button', '__price-confirm', '保存两档情景参考'); nodes.priceConfirm.type = 'button';
     nodes.priceSaved = researchNode(doc, priceHost, 'p', '__price-saved');
     nodes.priceConfirm.addEventListener('click', async () => {
       if (!usablePrice()) return;
@@ -270,7 +273,7 @@ export function createMarketResearch(doc, options) {
       await confirmations.save('price:' + value.code, { snapshot_id: value.snapshot_id, as_of: value.as_of, confirmed_at: new Date(now()).toISOString(), code: value.code, target_price: value.target_price,
         exit_plan: { method: value.method, first_price: value.scenarios[0].price, total_shares: plan.total_shares, first_shares: plan.stages[0].shares, final_shares: plan.stages[1].shares, cost_basis: plan.cost_basis, fee_key: plan.fee_key } }); render();
     });
-    researchNode(doc, priceHost, 'p', '', '未经回测验证，不保证达到候选价。20／60是未来交易日期限，不是历史高点。假设近期趋势与波动延续；区间为波动情景范围，不是置信区间或目标命中概率。盈利假设两档均按候选价成交，未计滑点；确认只保存计划，实际交易后须更新持仓再复核。');
+    researchNode(doc, priceHost, 'p', '', '未经回测验证，不保证达到候选价。20／60是未来交易日期限，不是历史高点。假设近期趋势与波动延续；区间为波动情景范围，不是置信区间或目标命中概率。盈利假设两档均按候选价成交，未计滑点；保存仅记录参考，不授权操作；实际交易后须更新持仓并重新复核七条规则。');
   }
   function freshPrice() { const x = state.price; return !!x && x.status === 'ok' && !state.priceError && x.as_of === marketReferenceDay(now(), options.calendar) && x.code === state.priceCode && !!options.quoteFresh?.({price:x.reference_price,quote_ts:x.quote_at},now()); }
   function exitPlan() { return state.price?.status === 'ok' ? options.exitPlan?.(state.price.code, state.price.scenarios) : null; }
@@ -308,11 +311,11 @@ export function createMarketResearch(doc, options) {
       nodes.priceTable.textContent = '';
       if (current) {
         const header = researchNode(doc, researchNode(doc, nodes.priceTable, 'thead'), 'tr');
-        for (const title of ['期限／动作', '候选价', '波动情景区间', '卖出股数', '卖后剩余', '卖出费用', '预计到账', '分摊买入含费成本', '扣费后盈利']) researchNode(doc, header, 'th', '', title);
+        for (const title of ['假设情景（不触发交易）', '候选价', '波动情景区间', '卖出股数', '卖后剩余', '卖出费用', '预计到账', '分摊买入含费成本', '扣费后盈利']) researchNode(doc, header, 'th', '', title);
         const body = researchNode(doc, nodes.priceTable, 'tbody');
         price.scenarios.forEach((scenario, i) => {
           const stage = plan?.stages[i], row = researchNode(doc, body, 'tr');
-          for (const text of [(i ? '未来60日／卖完剩余' : '未来20日／约卖一半'), money(scenario.price), money(scenario.low) + '～' + money(scenario.high), stage ? stage.shares + ' 股' : '待核验', stage ? stage.remaining + ' 股' : '—', money(stage?.sell_fee), money(stage?.cash), money(stage?.allocated_cost), money(stage?.net)]) researchNode(doc, row, 'td', '', text);
+          for (const text of [(i ? '未来60日／假设卖余股' : '未来20日／假设卖一半'), money(scenario.price), money(scenario.low) + '～' + money(scenario.high), stage ? stage.shares + ' 股' : '待核验', stage ? stage.remaining + ' 股' : '—', money(stage?.sell_fee), money(stage?.cash), money(stage?.allocated_cost), money(stage?.net)]) researchNode(doc, row, 'td', '', text);
         });
       }
       nodes.profit.textContent = current ? (price.plan_available ? '' : '暂无可用的向上止盈计划：' + price.plan_errors.join('；') + '。') + (plan?.text || '个人持仓尚未加载，数量与盈利待核验') + (Number.isFinite(plan?.net_total) ? ' 两档合计预计到账 ' + money(plan.cash_total) + '，扣费后净盈利 ' + money(plan.net_total) : '') : '';
@@ -323,7 +326,7 @@ export function createMarketResearch(doc, options) {
         && saved.target_price === price.target_price && saved.exit_plan.first_price === price.scenarios[0].price
         && saved.exit_plan.first_shares === plan.stages[0].shares && saved.exit_plan.final_shares === plan.stages[1].shares
         && plan?.total_shares === saved.exit_plan.total_shares && plan.cost_basis === saved.exit_plan.cost_basis && plan.fee_key === saved.exit_plan.fee_key;
-      nodes.priceSaved.textContent = confirmations.state.error || (saved ? saved.exit_plan ? '已保存情景计划：20日 ' + money(saved.exit_plan.first_price) + ' 卖 ' + saved.exit_plan.first_shares + ' 股；60日 ' + money(saved.target_price) + ' 卖剩余 ' + saved.exit_plan.final_shares + ' 股 · ' + saved.as_of + (matching ? '' : '（需复核，不能当作当前可执行数量）') : '旧版历史参考：' + money(saved.target_price) + ' · ' + saved.as_of + '（不是预测，需重新测算）' : '尚未保存两档计划');
+      nodes.priceSaved.textContent = confirmations.state.error || (saved ? saved.exit_plan ? '已保存情景参考：20日 ' + money(saved.exit_plan.first_price) + ' 卖 ' + saved.exit_plan.first_shares + ' 股；60日 ' + money(saved.target_price) + ' 卖剩余 ' + saved.exit_plan.final_shares + ' 股 · ' + saved.as_of + (matching ? '' : '（需复核，不能当作当前可执行数量）') : '旧版历史参考：' + money(saved.target_price) + ' · ' + saved.as_of + '（不是预测，需重新测算）' : '尚未保存两档参考');
     }
   }
   async function refresh(force = false) {
@@ -340,6 +343,7 @@ export function createMarketResearch(doc, options) {
     finally { state.loading = false; render(); }
   }
   async function selectPrice(raw) {
+    if (priceHost) priceHost.open = true;
     const code = String(raw || '').trim();
     if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { state.priceError = '请输入支持的沪深A股六位代码'; render(); return false; }
     const current = ++requestId; state.priceCode = code; state.price = null; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();

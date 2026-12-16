@@ -574,7 +574,7 @@ def view_my(res: dict[str, Any], cfg, state=None) -> str:
     body = [hero(
         "我的持仓",
         "录入之后系统持续跟踪：现价、市值、浮动盈亏 <b>每 15 秒自动刷新</b>（不等整页重算）；"
-        "卖出提醒、建议卖出股数、扣掉手续费后的净盈利，由后台每轮重算按规则给出。",
+        "持仓动作由七条止损与本人确认生成，价格、股数、仓位和扣费盈亏均为估算。",
         [("/pick", "去选股 · 勾选建仓"), ("/rules", "看卖出规则")],
     )]
 
@@ -642,7 +642,7 @@ def view_my(res: dict[str, Any], cfg, state=None) -> str:
     <p class="hint" id="f_msg"></p>
   </div>
 </div>""",
-        "现价与盈亏是实时的；「建议动作」要靠后台重算，所以保存后台账会立刻显示、结论要等下一轮。",
+        "浏览器按七条止损与本次人工复核生成持仓动作；报价按源时间核验，股数、费用和盈亏仅为估算。实际交易后请更新台账并重新复核。",
     ))
 
     # ---- 台账 ----
@@ -858,10 +858,11 @@ def view_sections(res: dict[str, Any], which: str, title: str, sub: str,
 def view_rules(res: dict[str, Any], cfg) -> str:
     plan = (cfg.get("plan", {}) or {}) if cfg is not None else {}
     fees = load_fees(cfg) if cfg is not None else FeeModel()
-    body = [hero("规则与费率", "所有阈值都在 `config/settings.toml` 里，改完重跑，"
-                              "全站的「建仓 / 减仓 / 清仓」立刻跟着变。",
+    body = [hero("规则与费率", "个人持仓执行七条规则；公开评分和旧回测参数为辅助研究，"
+                              "不能代替你的个人确认。",
                  [("/pick", "去勾选建仓"), ("/my", "我的持仓")])]
-    body.append(R.render_plan_rules(plan))
+    body.append('<section class="card" id="holding-policy-rules"><h2>个人持仓：七条止损与操作条件</h2><ol><li>本轮该股已实现净盈亏加当前估算清仓净盈亏，合计亏损达到本轮首次建仓时账户总资金的5%：退出。</li><li>行情不好且走势不利，本人确认：退出。</li><li>走势看不懂且对我不利，本人确认：退出。</li><li>买入后未实现预期，本人确认：本次减半。</li><li>复核日期已到且长期没有行情，本人确认：本次减半。</li><li>买入理由消失、变化或澄清，本人确认：本次减半。</li><li>当前持仓估算清仓净亏损严格超过含费成本的10%：退出；恰好10%不触发。</li></ol><p>退出优先于减半；多项逐步止损不叠加，同次复核不会随报价重复减半。实际成交后须更新台账、已实现净盈亏并重新复核。</p><p>七条均已核验且未触发时持有；只有本人另外允许加仓、填写预算且现金足够时才测算加仓数量。数据不足显示待复核，不自动抄底。预测及技术线仅供参考。股数受整手、T+1和可卖余额限制，价格及费用不保证实际成交。</p></section>')
+    body.append("<details><summary>旧公开评分与回测规则（不驱动个人持仓）</summary>" + R.render_plan_rules(plan) + "</details>")
     body.append(card("手续费口径（`[fees]`）", _fees_table(fees)))
     body.append(card("打分权重（`[stock_weights]` / `[macro_weights]`）", _weights_table(cfg)))
     return "".join(body)

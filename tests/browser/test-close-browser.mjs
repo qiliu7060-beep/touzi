@@ -205,21 +205,18 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   assert.equal(Number(h.writes[0][0][target.cloud ? 'buyPrice' : '买入价']), 9.99);
   assert.equal(Number(h.writes[0][0][target.cloud ? 'shares' : '股数']), 300);
   if (target.cloud) {
-    // 走真实监控渲染与通知出口，防止过滤已放行却被最后的休市显示分支吞掉。
+    // 旧公共评分风险只作辅助，不得混入七条私人动作提醒。
     h.setNow(Date.parse(date + 'T17:30:00+08:00'));
     const notices = [];
     h.context.window.__toast = message => notices.push(message);
     h.context.window.__SITE__.entries['000001'].sell_snapshot.exit = ['收盘总分跌破门槛'];
     h.api.renderMonitor(true);
-    assert.equal(notices.length, 1, '17:23新合格收盘公共风险必须实际发出首次通知');
-    assert.match(h.doc.getElementById('__newalert').textContent, /新触发或条件变化/);
-    assert.match(h.doc.getElementById('__sellalerts').textContent, /新收盘条件触发/);
+    assert.equal(notices.length, 0, '公共低分不能代替本人确认或七条价格止损');
+    assert.equal(h.doc.getElementById('__sellalerts').textContent, '');
     h.api.renderMonitor(true);
-    assert.equal(notices.length, 1, '同一合格快照重复检查不重发');
     h.setOffline(true); await controller.refresh([]); h.api.renderMonitor(true);
-    assert.equal(notices.length, 1, '来源失败期间不重发');
     h.setOffline(false); await controller.refresh([]); h.api.renderMonitor(true);
-    assert.equal(notices.length, 1, '离线恢复相同条件不重发');
+    assert.equal(notices.length, 0, '评分恢复不能生成私人卖出建议');
     h.setNow(start);
   }
   const search = h.doc.getElementById('__financialsearch');
@@ -265,7 +262,7 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   console.log(`${target.file}: fixed close scores, >600 full-pool pagination/search, drafts/nodes, failed-source retention and independent clock passed`);
 }
 
-// 真实收盘控制器回调必须立即重算已有报价，覆盖先到报价、先到评分及失败恢复。
+// 私人动作独立于收盘评分；回调仍复用已有报价，不另起行情请求。
 for (const target of browserTestRuntimes(import.meta.url)) {
   const h = harness(target.file), api = h.context.window.__quoteRecovery;
   const host = h.doc.querySelector('main').appendChild(new Element('section', { id: '__live' }));
@@ -275,16 +272,16 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   const quote = {code:'000001', price:10, pe_ttm:8, pb:1, quote_ts:'2026-10-26 12:05:00'};
   api.seed([holding], {'000001':quote});
   const oldHost = host;
-  assert.match(host.textContent,/无法评估/);
+  assert.match(host.textContent,/待复核/);
   assert.equal(await h.api.loadCloseScores(true),true);
-  assert.match(host.textContent,/一切照旧/,'报价先到时，评分完成立即恢复动作，无需下一轮行情');
-  assert.match(host.textContent,/评分日期：2026-10-23/);
-  assert.match(host.textContent,/行情源时间：2026-10-26 12:05:00/);
-  assert.match(host.textContent,/午休最近报价，非新成交/);
+  assert.match(host.textContent,/待复核/,'评分完成仍需本人确认，不能自动判定安全');
+  assert.match(host.textContent,/七条止损/);
+  assert.match(host.textContent,/行情 2026-10-26 12:05:00/);
+  assert.match(host.textContent,/非连续交易时段/);
   assert.equal(host,oldHost);
-  const actionCell = host.querySelector('div[data-q="000001.decision_note"]');
+  const actionCell = host.querySelector('p[data-q="000001.decision_note"]');
   assert.ok(actionCell,'具体诊断与源时间必须紧靠动作，不能只放最后一列');
-  assert.match(actionCell.textContent,/评分日期/);
+  assert.match(actionCell.textContent,/主观状态由本人确认/);
   for (const cost of [undefined,null,'',0,-1,NaN,Infinity]) {
     const missingCost=h.api.oneRow({...holding,'买入价':cost},quote);
     assert.equal(missingCost.action,'无法评估');
@@ -300,27 +297,27 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   }
   const count = h.requests.length;
   h.setOffline(true); await h.api.closeState.refresh([]);
-  assert.match(host.textContent,/无法评估/,'评分检查失败立即标待核验，不能继续显示正常动作');
-  assert.match(host.textContent,/历史结果/);
+  assert.match(host.textContent,/待复核/,'评分失败不改变七条规则的本人确认要求');
+  assert.match(host.textContent,/第2条主观条件待本人确认/);
   h.setOffline(false); await h.api.closeState.refresh([]);
-  assert.match(host.textContent,/一切照旧/,'来源恢复立即复用已有合法报价重算');
+  assert.match(host.textContent,/待复核/,'来源恢复不会伪造本人确认');
   assert.ok(h.requests.slice(count).every(url=>!url.includes('qt.gtimg.cn')),'评分回调不另起行情请求');
   h.setNow(Date.parse('2026-10-26T13:00:00+08:00'));
   api.render();
-  assert.match(host.textContent,/无法评估/);
-  assert.match(host.textContent,/超过两分钟/);
+  assert.match(host.textContent,/待复核/);
+  assert.match(host.textContent,/当前行情未通过代码、源时间及新鲜度核验/);
   assert.doesNotMatch(host.textContent,/没有现价/,'有价格但过期时必须说明时间原因');
   const invalid = {...quote,code:'000002',price:7};
   api.seed([holding],{'000001':invalid});
-  assert.match(host.textContent,/报价代码缺失或与持仓不一致/);
-  assert.match(host.textContent,/无法评估/);
+  assert.match(host.textContent,/当前行情未通过代码、源时间及新鲜度核验/);
+  assert.match(host.textContent,/待复核/);
   const earlyScore = harness(target.file);
   earlyScore.setNow(now);
   const earlyHost=earlyScore.doc.querySelector('main').appendChild(new Element('section',{id:'__live'}));
   earlyScore.context.window.__quoteRecovery.seed([holding],{});
   assert.equal(await earlyScore.api.loadCloseScores(true),true);
-  assert.match(earlyHost.textContent,/尚未取得该股报价/);
+  assert.match(earlyHost.textContent,/当前行情未通过代码、源时间及新鲜度核验/);
   earlyScore.context.window.__quoteRecovery.seed([holding],{'000001':quote});
-  assert.match(earlyHost.textContent,/一切照旧/,'评分先到时合法报价到达正常恢复');
+  assert.match(earlyHost.textContent,/待复核/,'报价恢复后仍保留未确认的主观条件');
   console.log(`${target.file}: lunch source timestamp, immediate close recovery, precise action diagnostics and independent quote expiry passed`);
 }
