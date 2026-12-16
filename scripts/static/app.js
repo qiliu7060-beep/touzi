@@ -2019,7 +2019,10 @@ function createHoldingPolicy(doc,options) {
   };
 
   // 静态站与云端站共用日历新鲜度口径，避免持仓动作使用不存在的云端适配器。
-  function quoteFresh(quote, now) { return !!quote && !!calendarQuoteFresh(quote, now, MARKET_CALENDAR); }
+  function quoteFresh(quote, now) {
+    var at = quote && sourceTime(quote.quote_ts);
+    return !!quote && isFinite(at) && !!calendarQuoteFresh({price:quote.price,quote_ts:new Date(at).toISOString()}, now, MARKET_CALENDAR);
+  }
   var HOLDING_POLICY = null;
   function refreshHoldingPolicy() {
     if (!HAS_DOM || !document.querySelector || !document.createElement) { return Promise.resolve(false); }
