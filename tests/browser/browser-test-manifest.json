@@ -11,5 +11,5 @@
   "market-environment-fixture.json": "b7ea89dfcbbe22b16041afac8f3de08114462590680200b650389a0471c79ba0",
   "test-holding-policy.mjs": "bcbc715e9df4c52f25f97b5a9b5f71ca6aabb2a80125f0752aea97314250d78e",
   "test-holding-policy-browser.mjs": "a67f5959d018792998d006aea9c9d966e45011f17c0b460929888492c7820340",
-  "test-holding-policy-integration.mjs": "45e49e9ce11e127da9f68efa4d6798dfdc3f1a1d0d75580d73f6b94b979cdebb"
+  "test-holding-policy-integration.mjs": "fbd1f411736e5789e80494a9b213676043b5f40a8eabf760e1ac5af4a701af35"
 }

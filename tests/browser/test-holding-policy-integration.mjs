@@ -37,8 +37,11 @@ for (const {file,cloud} of browserTestRuntimes(import.meta.url)) {
   p=api.payload();assert.equal(p.rows[0].sellShares,500);assert.equal(p.rows[0].policy.proposal_key,key);
   api.render();assert.match(live.innerHTML,/操作后仓位/);assert.match(live.innerHTML,/七条止损/);assert.match(live.innerHTML,/600989/);assert.match(live.innerHTML,/卖出测算价 ¥<b[^>]*>10\.20/);assert.equal(p.holdings['600989'].operation_price,10.2);assert.match(live.innerHTML,/10%净亏触发参考/);
   api.references({fresh:true,value:{status:'ok',plan_available:true,as_of:'2026-12-15',scenarios:[{price:12},{price:14}]},plan:{available:true,stages:[{shares:500,remaining:500,net:900},{shares:500,remaining:0,net:1900}]}});
-  api.render();assert.match(live.innerHTML,/20日止盈参考 ¥12.00/);assert.match(live.innerHTML,/60日止盈参考 ¥14.00/);assert.match(live.innerHTML,/假设卖 500 股，余 0 股/);assert.match(live.innerHTML,/扣费后净盈亏 ¥1,900.00/);
+  api.render();assert.match(live.innerHTML,/第一档：到 ¥12.00 约卖一半（500股）/);assert.match(live.innerHTML,/第二档：到 ¥14.00 卖完剩余（500股）/);assert.match(live.innerHTML,/假设卖出后余 0 股/);assert.match(live.innerHTML,/扣费后净盈亏 ¥1,900.00/);
   assert.equal(api.payload().rows[0].action,'减仓','止盈情景不得改变七条主动作');
+  api.set(lots,quotes,null,null);api.render();assert.equal(api.payload().rows[0].action,'待复核');
+  assert.match(live.innerHTML,/第一档：到 ¥12.00 约卖一半（500股）/);assert.match(live.innerHTML,/第二档：到 ¥14.00 卖完剩余（500股）/);
+  api.set(lots,quotes,plan,account);
   api.references({fresh:false,value:{status:'ok'}});api.render();assert.match(live.innerHTML,/历史情景已过期/);assert.doesNotMatch(live.innerHTML,/止盈参考 ¥14/);
   if(cloud){
     const a=api.alerts({},lots,quotes,now);assert.equal(a.changed.length,1);assert.equal(Object.keys(a.alerts).length,1);

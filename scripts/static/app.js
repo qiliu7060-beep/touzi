@@ -2824,8 +2824,11 @@ function createHoldingPolicy(doc,options) {
         + esc((value.plan_errors || []).join('；') || plan && plan.text || '持仓数量或成本待核验');
     }
     return plan.stages.map(function (stage,i) {
-      return '<p>' + (i ? '60日止盈参考 ¥' : '20日止盈参考 ¥') + dash(value.scenarios[i].price,2)
-        + '：假设卖 ' + stage.shares + ' 股，余 ' + stage.remaining + ' 股；扣费后净盈亏 ¥' + dash(stage.net,2) + '</p>';
+      return '<div style="border-left:3px solid #2f6fed;background:#f3f7ff;padding:8px 10px;margin:6px 0">'
+        + '<strong>' + (i ? '第二档：到 ¥' : '第一档：到 ¥') + dash(value.scenarios[i].price,2)
+        + (i ? ' 卖完剩余' : ' 约卖一半') + '（' + stage.shares + '股）</strong>'
+        + '<br><small>' + (i ? '60日止盈参考' : '20日止盈参考') + '；假设卖出后余 ' + stage.remaining
+        + ' 股；扣费后净盈亏 ¥' + dash(stage.net,2) + '</small></div>';
     }).join('') + '<small>数据日 ' + esc(value.as_of) + '；仅情景参考，不自动卖出，不保证达价。</small>';
   }
 
