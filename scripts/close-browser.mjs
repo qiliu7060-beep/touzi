@@ -344,6 +344,10 @@ export function createCloseSelectionView(doc, controller, options) {
           row.querySelector('input[type=checkbox]').checked = draft.checked;
           row.querySelector('input.ip').value = draft.price; row.querySelector('input.is').value = draft.shares;
           ['change','input'].forEach(event => row.addEventListener(event, () => { controller.remember(row); row.className = row.querySelector('input[type=checkbox]').checked ? 'picked' : ''; renderSelected(); }));
+          if (options.onReference) {
+            const referenceButton = doc.createElement('button'); referenceButton.type = 'button'; referenceButton.textContent = '止盈参考价';
+            referenceButton.addEventListener('click', () => options.onReference(code)); row.children[2].appendChild(referenceButton);
+          }
           rows.set(code, row);
         }
         body.appendChild(row);

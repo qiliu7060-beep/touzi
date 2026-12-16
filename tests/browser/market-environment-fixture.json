@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "kind": "touzi-market-environment-v1",
+  "rule_version": "market-regimes-20-60-v1",
+  "snapshot_id": "a7bb4b52e6aae3855e5fd136974054d2d5cbab79e6fd0dd420385919e6087a82",
+  "as_of": "2026-12-15",
+  "built_at": "2026-12-15T18:00:00+08:00",
+  "trading_calendar": {
+    "version": "cn-a-2026-v1",
+    "start": "2026-01-01",
+    "end": "2026-12-31",
+    "exchanges": [
+      "SSE",
+      "SZSE",
+      "BSE"
+    ],
+    "sources": [
+      "https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml",
+      "https://www.szse.cn/disclosure/notice/general/t20251222_618087.html",
+      "https://www.bse.cn/important_news/200027428.html"
+    ],
+    "closures": [
+      [
+        "2026-01-01",
+        "2026-01-04"
+      ],
+      [
+        "2026-02-15",
+        "2026-02-23"
+      ],
+      [
+        "2026-04-04",
+        "2026-04-06"
+      ],
+      [
+        "2026-05-01",
+        "2026-05-05"
+      ],
+      [
+        "2026-06-19",
+        "2026-06-21"
+      ],
+      [
+        "2026-09-25",
+        "2026-09-27"
+      ],
+      [
+        "2026-10-01",
+        "2026-10-07"
+      ]
+    ]
+  },
+  "status": "candidate",
+  "classification": {
+    "candidate": "broad",
+    "candidates": [
+      "broad"
+    ],
+    "reasons": [
+      "满足：两个指数上行且上涨家数占比至少60%",
+      "未满足：两个指数下行且下跌家数占比至少60%",
+      "未满足：权重指数上行、小盘未上行，且广度偏弱或20日收益分化至少3个百分点",
+      "未满足：小盘上行而权重未上行，上涨占比至少55%、小盘量比至少1.1",
+      "未满足：两个指数20日涨跌及均线偏离在3%内，量比低于0.8"
+    ],
+    "missing": [
+      "题材集中度、涨停和连板尚未核验；游资分类仅为小盘活跃特征候选，需人工复核"
+    ]
+  },
+  "evidence": {
+    "indices": {
+      "large": {
+        "symbol": "sh000300",
+        "date": "2026-12-15",
+        "close": 161,
+        "ma20": 151.5,
+        "ma60": 131.5,
+        "return20": 0.14184397163120566,
+        "volume_ratio": 1.0,
+        "trend": "up"
+      },
+      "small": {
+        "symbol": "sh000852",
+        "date": "2026-12-15",
+        "close": 161,
+        "ma20": 151.5,
+        "ma60": 131.5,
+        "return20": 0.14184397163120566,
+        "volume_ratio": 1.0,
+        "trend": "up"
+      }
+    },
+    "breadth": {
+      "total": 100,
+      "valid": 100,
+      "missing": 0,
+      "suspended": 0,
+      "advancing": 70,
+      "declining": 30,
+      "unchanged": 0,
+      "coverage": 1.0,
+      "advancing_ratio": 0.7,
+      "declining_ratio": 0.3,
+      "quote_at_min": "2026-12-15T16:15:00+08:00",
+      "quote_at_max": "2026-12-15T16:15:00+08:00"
+    }
+  },
+  "sources": [
+    {
+      "source": "akshare:stock_info_a_code_name",
+      "fetched_at": "2026-12-15T18:00:00+08:00",
+      "observation_date": "2026-12-15",
+      "fetch_status": "network"
+    },
+    {
+      "source": "tencent:quotes",
+      "fetched_at": "2026-12-15T18:00:00+08:00",
+      "observation_date": "2026-12-15",
+      "fetch_status": "network"
+    },
+    {
+      "source": "sina:index-sh000300",
+      "fetched_at": "2026-12-15T18:00:00+08:00",
+      "observation_date": "2026-12-15",
+      "fetch_status": "network"
+    },
+    {
+      "source": "sina:index-sh000852",
+      "fetched_at": "2026-12-15T18:00:00+08:00",
+      "observation_date": "2026-12-15",
+      "fetch_status": "network"
+    }
+  ],
+  "errors": []
+}

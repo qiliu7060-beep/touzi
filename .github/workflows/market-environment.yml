@@ -1,0 +1,49 @@
+name: Daily market environment
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', '.github/workflows/market-environment.yml']
+  pull_request:
+    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', '.github/workflows/market-environment.yml']
+  schedule:
+    # 北京时间17:45首轮、18:45重试，仅采集仍可核验的日终截面。
+    - cron: '45 9 * * 1-5'
+    - cron: '45 10 * * 1-5'
+permissions:
+  contents: read
+concurrency:
+  group: market-environment
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m unittest tests.test_market_environment
+  refresh:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: '1'
+      TOUZI_PROXY: ''
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - run: python scripts/build_market_environment.py
+      - run: python scripts/publish_market_environment.py --validate-only
+      - run: python scripts/publish_market_environment.py
+        env:
+          GH_TOKEN: ${{ github.token }}
