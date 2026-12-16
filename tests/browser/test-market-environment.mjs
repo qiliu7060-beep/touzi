@@ -78,6 +78,48 @@ class Document extends Element {
 }
 
 const createDoc = path => new Document('<main><input id="keep-input"><div id="keep-content"></div></main>', path);
+async function exerciseChoppyHint(create) {
+ const doc = createDoc('/live/index.html'), memory = new Map();
+ let clock = initial, offline = false;
+ const pending = structuredClone(fixture);
+ pending.status = 'undetermined';
+ pending.classification = {candidate:null,candidates:[],reasons:['严格分类未命中'],missing:['题材与连板待核验']};
+ Object.assign(pending.evidence.indices.large, {close:3991.326,ma20:4002.2809,ma60:4135.331,return20:.0037377438190673296,volume_ratio:.7518682808375121,trend:'mixed'});
+ Object.assign(pending.evidence.indices.small, {close:6195.612,ma20:6020.02495,ma60:6581.32305,return20:.01694194155172135,volume_ratio:.9020975379271965,trend:'mixed'});
+ let payload = signed(pending);
+ const view = create(doc, {path:'/live/index.html',cloud:false,owner:()=>'alice',now:()=>clock,calendar,crypto:webcrypto,
+  storage:{getItem:key=>memory.get(key)||null,setItem:(key,value)=>memory.set(key,value)},
+  fetch:async()=>{if(offline)throw Error('offline');return Response.json(payload);}});
+ await view.refresh();
+ assert.equal(doc.getElementById('__market-candidate').textContent,'倾向鸡肋行情，待人工确认');
+ assert.match(doc.getElementById('__market-reason').textContent,/判断依据.*0\.37.*1\.69/);
+ assert.match(doc.getElementById('__market-missing').textContent,/未满足的严格条件.*中证1000.*90\.2%.*低于80%/);
+ assert.equal(view.state.value.status,'undetermined');
+ assert.equal(view.state.value.classification.candidate,null);
+ const button = doc.getElementById('__market-confirm');
+ assert.equal(button.disabled,false);
+ doc.getElementById('__market-confirm-category').value='choppy';
+ await button.listeners.click[0]();
+ assert.equal(view.confirmations.state.items.market.category,'choppy');
+ assert.equal(doc.getElementById('__market-candidate').textContent,'倾向鸡肋行情（已人工确认）');
+ assert.equal(view.state.value.classification.candidate,null,'个人确认不能改写严格模型结果');
+ offline = true; await view.refresh(true);
+ assert.match(doc.getElementById('__market-candidate').textContent,/历史参考.*需复核/);
+ assert.equal(button.disabled,true);
+ offline = false;
+ for (const change of [x=>x.evidence.indices.small.volume_ratio=1,x=>x.evidence.indices.small.return20=.031,
+  x=>x.evidence.indices.small.close=x.evidence.indices.small.ma20*1.031,
+  x=>{const i=x.evidence.indices.small;i.ma20=i.close*1.01;i.ma60=i.ma20*1.01;i.return20=-.01;i.trend='down';}]) {
+  const other = structuredClone(pending); change(other); payload = signed(other);
+  await view.refresh(true);
+  assert.equal(doc.getElementById('__market-candidate').textContent,'模型候选：待判定');
+  assert.equal(button.disabled,true);
+ }
+ payload = signed(pending); await view.refresh(true);
+ clock=Date.parse('2026-12-16T18:10:00+08:00');view.render();
+ assert.match(doc.getElementById('__market-candidate').textContent,/历史参考.*需复核/);
+ assert.equal(button.disabled,true);
+}
 async function exercise(create, label) {
  for (const path of ['/live/index.html','/live/macro.html']) {
   const doc=createDoc(path);let clock=initial, offline=false, payload=structuredClone(fixture), requests=0, owner='alice';
@@ -86,6 +128,7 @@ async function exercise(create, label) {
   const view=create(doc,{path,cloud:false,owner:()=>owner,now:()=>clock,calendar,crypto:webcrypto,storage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)},fetch:fetcher});
   const input=doc.getElementById('keep-input');input.value='untouched';
   await view.refresh();assert.equal(requests,1);assert.equal(doc.getElementById('__market-environment').getAttribute('data-market-snapshot'),fixture.snapshot_id);
+  assert.match(doc.getElementById('__market-candidate').textContent,/普涨行情/);
   assert.match(doc.getElementById('__market-status').textContent,/2026-12-15/);assert.match(doc.getElementById('__market-evidence').textContent,/覆盖率/);
   await view.refresh();assert.equal(requests,1);assert.equal(doc.getElementById('keep-input'),input);assert.equal(input.value,'untouched');
   offline=true;await view.refresh(true);assert.match(doc.getElementById('__market-status').textContent,/历史参考/);assert.equal(view.state.value.snapshot_id,fixture.snapshot_id);
@@ -121,6 +164,7 @@ for(const runtime of browserTestRuntimes(import.meta.url)){
 }
 
 // 旧账户的异步读响应不能覆盖新账户，宿主已切号时不能写入旧文档。
+for (const create of actorFactories) await exerciseChoppyHint(create);
 for(const create of actorFactories){
  let client='alice', server='alice', release, writes=0;
  const a='a'.repeat(64), b='b'.repeat(64);
