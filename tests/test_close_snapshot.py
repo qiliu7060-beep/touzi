@@ -1,4 +1,4 @@
-"""固定收盘资产与完整买入条件，独立于盘中报价时效。"""
+"""�̶������ʲ��������������������������б���ʱЧ��"""
 from copy import deepcopy
 from datetime import datetime
 import hashlib
@@ -36,10 +36,10 @@ class CloseSnapshotTests(unittest.TestCase):
 
     def sample(self, code="600519"):
         score = stock()
-        score.code, score.industry = code, "制造业"
+        score.code, score.industry = code, "����ҵ"
         score.parts["quality"].detail["financial_analysis"] = analyze_financials(
             statement_tables(capex=20., liabilities=60., fetched="2026-10-23T17:00:00+08:00"),
-            industry="制造业", as_of=datetime.fromisoformat(BUILT))
+            industry="����ҵ", as_of=datetime.fromisoformat(BUILT))
         return score
 
     def test_two_financial_gates_are_strict_and_old_gates_remain(self):
@@ -48,13 +48,13 @@ class CloseSnapshotTests(unittest.TestCase):
             metric = sample.parts["quality"].detail["financial_analysis"]["metrics"][key]
             metric["value"] = equal
             self.assertFalse(by_key(sample)[key].hit)
-            self.assertNotEqual(decide(sample, load_config(), macro_score=50).action, "建仓")
+            self.assertNotEqual(decide(sample, load_config(), macro_score=50).action, "����")
             metric["value"] = low
             self.assertTrue(by_key(sample)[key].hit)
         sample = self.sample()
         sample.dividend_yield = 1.5
         self.assertFalse(by_key(sample)["dividend_yield"].hit)
-        self.assertNotEqual(decide(sample, load_config(), macro_score=50).action, "建仓")
+        self.assertNotEqual(decide(sample, load_config(), macro_score=50).action, "����")
 
     def test_unknown_stale_invalid_not_pass_but_verified_exemption_skips(self):
         sample = self.sample()
@@ -62,10 +62,10 @@ class CloseSnapshotTests(unittest.TestCase):
         for state in ("missing", "stale", "invalid", "not_applicable"):
             metric["status"] = state
             self.assertFalse(by_key(sample)["debt_equity"].hit)
-        sample.industry = "银行"
+        sample.industry = "����"
         check = by_key(sample)["debt_equity"]
         self.assertTrue(check.hit)
-        self.assertIn("不表示比例达标", check.note)
+        self.assertIn("����ʾ�������", check.note)
         metric["status"], metric["value"] = "ok", "bad"
         self.assertFalse(by_key(sample)["debt_equity"].known)
 
@@ -92,7 +92,7 @@ class CloseSnapshotTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(files[shard["path"]]).hexdigest(), shard["sha256"])
             self.assertLessEqual(len(shard["codes"]), 100)
         first = entries["000001"]
-        self.assertEqual(first["action"], "建仓")
+        self.assertEqual(first["action"], "����")
         self.assertEqual(len(first["buy_checks"]), 10)
         self.assertFalse(any(k in first for k in ("holding", "owner", "shares", "cost")))
         with tempfile.TemporaryDirectory() as folder:
@@ -109,6 +109,36 @@ class CloseSnapshotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             export_snapshot({entry["code"]: entry}, load_config(), "2026-10-23", QUOTE, counts, BUILT)
 
+    def test_metric_time_proof_passes_node_but_invalid_proofs_do_not(self):
+        import pandas as pd
+        cfg=load_config()
+        score=self.sample()
+        tables=statement_tables(capex=20.,liabilities=60.,fetched="2026-10-23T17:00:00+08:00")
+        old={**tables["lrb"].iloc[0].to_dict(),"report_date":"2010-12-31","fetched_at":"2026-10-20T17:00:00+08:00"}
+        tables["lrb"]=pd.concat([tables["lrb"],pd.DataFrame([old])])
+        score.parts["quality"].detail["financial_analysis"]=analyze_financials(tables,"����ҵ",as_of=BUILT)
+        entry=public_entry(score,cfg,50,QUOTE)
+        self.assertEqual(entry["financial_analysis"]["fetched_at"],old["fetched_at"])
+        counts=dict(market_total=1,eligible_total=1,attempted=1,scored=1,failed=0,excluded=0)
+        root=Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            def check(value):
+                _,files=export_snapshot({value["code"]:value},cfg,"2026-10-23",QUOTE,counts,BUILT)
+                write_snapshot(Path(folder),files)
+                return subprocess.run(["node",str(root/"scripts/check_close_snapshot.mjs"),folder],cwd=root,capture_output=True,encoding="utf8",check=False)
+            result=check(entry)
+            self.assertEqual(result.returncode,0,result.stderr)
+            for stamp in [None,"2026-10-20T17:00:00+08:00","2026-10-23T17:25:00+08:00","2026-10-23T17:00:00","not-a-stamp"]:
+                bad=deepcopy(entry);bad["financial_analysis"]["metrics"]["debt_equity"]["fetched_at"]=stamp
+                result=check(bad)
+                self.assertNotEqual(result.returncode,0,str(stamp))
+            legacy=deepcopy(entry)
+            for metric in legacy["financial_analysis"]["metrics"].values():metric.pop("fetched_at",None)
+            self.assertNotEqual(check(legacy).returncode,0,"�ɼ�¼û������֤��ʱ����ʹ�þɵı���ȫ��ʱ��")
+            legacy["financial_analysis"]["fetched_at"]="2026-10-23T17:00:00+08:00"
+            result=check(legacy)
+            self.assertEqual(result.returncode,0,result.stderr)
+
     def test_real_python_export_passes_worker_consumer_before_publication(self):
         cfg = load_config()
         entries = {f"{i:06d}": public_entry(self.sample(f"{i:06d}"), cfg, 50, QUOTE) for i in range(1, 704)}
@@ -121,7 +151,7 @@ class CloseSnapshotTests(unittest.TestCase):
             result = subprocess.run(command, cwd=root, capture_output=True, encoding="utf-8", check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('"scored":703', result.stdout)
-            # 保持SHA匹配仍必须拒绝稀疏/不可信的实际财报对象。
+            # ����SHAƥ���Ա���ܾ�ϡ��/�����ŵ�ʵ�ʲƱ�����
             corrupt = deepcopy(entries)
             corrupt["000001"]["financial_analysis"] = {"metrics": {}}
             _, bad_files = export_snapshot(corrupt, cfg, "2026-10-23", QUOTE, counts, BUILT)

@@ -1,4 +1,4 @@
-"""每日收盘流水线：冻结全市场、有限进程精算、聚合并原子发布公开分片。"""
+"""ÿ��������ˮ�ߣ�����ȫ�г������޽��̾��㡢�ۺϲ�ԭ�ӷ���������Ƭ��"""
 from __future__ import annotations
 
 import argparse
@@ -46,7 +46,7 @@ def atomic_json(path, value):
 
 
 def bound_http():
-    """AkShare部分requests调用没有timeout，统一补上连接/读取边界。"""
+    """AkShare����requests����û��timeout��ͳһ��������/��ȡ�߽硣"""
     import requests
     import socket
     socket.setdefaulttimeout(20)
@@ -83,7 +83,7 @@ def prior_manifest():
         with urllib.request.urlopen(request, timeout=15) as response:
             data = response.read(2 * 1024 * 1024 + 1)
         if len(data) > 2 * 1024 * 1024:
-            raise ValueError("上次收盘清单超限")
+            raise ValueError("�ϴ������嵥����")
         return json.loads(data)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -92,16 +92,16 @@ def prior_manifest():
 
 
 def scheduled_target(created_at, schedule):
-    """锚定原始run创建时刻（重跑不漂移），取该cron最近的名义执行日。
+    """ê��ԭʼrun����ʱ�̣����ܲ�Ư�ƣ���ȡ��cron���������ִ���ա�
 
-    GitHub不提供原始scheduled_at；不能从runner启动日期推断目标日。
-    cron按UTC周一至五运行，凌晨补偿也归属该UTC日的北京时间收盘。
+    GitHub���ṩԭʼscheduled_at�����ܴ�runner���������ƶ�Ŀ���ա�
+    cron��UTC��һ�������У��賿����Ҳ������UTC�յı���ʱ�����̡�
     """
     if schedule not in CLOSE_SCHEDULES:
-        raise ValueError("未知收盘调度表达式")
+        raise ValueError("δ֪���̵��ȱ���ʽ")
     anchor = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     if anchor.tzinfo is None:
-        raise ValueError("运行创建时间必须注明时区")
+        raise ValueError("���д���ʱ�����ע��ʱ��")
     anchor = anchor.astimezone(timezone.utc)
     minute, hour, *_ = schedule.split()
     nominal = anchor.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
@@ -111,61 +111,61 @@ def scheduled_target(created_at, schedule):
 
 
 def recovery_window(day, now):
-    """只消费下一交易日开盘前仍留存的真实收盘报价；不模拟历史截面。"""
+    """ֻ������һ�����տ���ǰ���������ʵ���̱��ۣ���ģ����ʷ���档"""
     next_day = adjacent_day(day, 1)
     if next_day is None:
-        raise ValueError("无法核验下一交易日，不安全补算")
+        raise ValueError("�޷�������һ�����գ�����ȫ����")
     local = now.astimezone(TZ)
     opening = local.replace(year=next_day.year, month=next_day.month, day=next_day.day,
                             hour=9, minute=30, second=0, microsecond=0)
     closing = local.replace(year=day.year, month=day.month, day=day.day,
                             hour=15, minute=0, second=0, microsecond=0)
     if not closing <= now.astimezone(TZ) < opening:
-        raise ValueError(f"漏更 {day}：已超出安全收盘恢复窗口，禁止用次日行情补算")
+        raise ValueError(f"©�� {day}���ѳ�����ȫ���ָ̻����ڣ���ֹ�ô������鲹��")
 
 
 def snapshot_covers(previous, day, now):
-    """已成功的同日或更新快照可幂等跳过，但稀疏/损坏清单不能冒充成功。"""
+    """�ѳɹ���ͬ�ջ���¿��տ��ݵ���������ϡ��/���嵥����ð��ɹ���"""
     if not previous or previous.get("score_date", "") < day.isoformat():
         return False
     from touzi.close_snapshot import validate_counts
     if previous.get("kind") != "touzi-close-v1" or previous.get("schema_version") != 1:
-        raise ValueError("已有收盘清单版本无效")
+        raise ValueError("���������嵥�汾��Ч")
     published_day = validate_close_time(previous["score_date"], previous["quote_at"], previous["built_at"], now)
     if published_day > now.astimezone(TZ).date():
-        raise ValueError("已有收盘清单日期在未来")
+        raise ValueError("���������嵥������δ��")
     index = previous["index"]
     validate_counts(previous["universe"], len(index))
     codes = [row["code"] for row in index]
     shard_codes = [c for shard in previous["shards"] for c in shard["codes"]]
     if (len(set(codes)) != len(codes) or sorted(codes) != sorted(shard_codes)
             or previous["universe"]["scored"] / previous["universe"]["eligible_total"] < .9):
-        raise ValueError("已有收盘清单覆盖无效")
+        raise ValueError("���������嵥������Ч")
     return True
 
 
 def workflow_outcome(needs):
-    """最终门禁必须always运行；只有已发布、合格幂等或非交易日允许成功。"""
+    """�����Ž�����always���У�ֻ���ѷ������ϸ��ݵȻ�ǽ����������ɹ���"""
     prep = needs["prepare"]
     if needs["check"]["result"] != "success" or prep["result"] != "success":
-        raise ValueError("收盘校验或准备失败，未确认发布")
+        raise ValueError("����У���׼��ʧ�ܣ�δȷ�Ϸ���")
     status = prep["outputs"].get("status")
     if status in ("already_published", "non_trading_day"):
         return status
     if (status != "ready" or needs["score"]["result"] != "success"
             or needs["publish"]["result"] != "success"):
-        raise ValueError("收盘评分未完成并核验发布")
+        raise ValueError("��������δ��ɲ����鷢��")
     return "published"
 
 
 def frozen_input(folder, day, now):
-    """复用前再次核验日期、实际冻结时间和报价覆盖。"""
+    """����ǰ�ٴκ������ڡ�ʵ�ʶ���ʱ��ͱ��۸��ǡ�"""
     folder = Path(folder)
     context = json.loads((folder / "context.json").read_text(encoding="utf-8"))
     batches = json.loads((folder / "batches.json").read_text(encoding="utf-8"))
     score_date = day.isoformat()
     if context["schema_version"] != 1 or context["score_date"] != score_date:
-        raise ValueError("冻结输入版本或交易日不符")
+        raise ValueError("��������汾�����ղ���")
     prepared = context["prepared_at"]
     quote_at = context["quote_at"]
     validate_close_time(score_date, quote_at, prepared, now)
@@ -181,18 +181,18 @@ def frozen_input(folder, day, now):
                    for price in quoted_rows.values())
             or flattened != codes or [b["batch"] for b in batches] != list(range(len(batches)))
             or not set(quote_times) <= set(codes) or len(quote_times) / len(codes) < .9):
-        raise ValueError("冻结输入候选、分批或报价覆盖无效")
+        raise ValueError("���������ѡ�������򱨼۸�����Ч")
     for stamp in quote_times.values():
         validate_close_time(score_date, stamp, prepared, now)
     if max(quote_times.values(), key=datetime.fromisoformat) != quote_at:
-        raise ValueError("冻结输入原始收盘时间不一致")
+        raise ValueError("��������ԭʼ����ʱ�䲻һ��")
     return {"run": True, "status": "ready", "score_date": score_date,
             "matrix": {"include": [{"batch": b["batch"]} for b in batches]},
             "eligible": len(codes)}
 
 
 def restore_close_input(folder, day, now):
-    """只从本站 main 的两条收盘工作流读取不可变的同日输入。"""
+    """ֻ�ӱ�վ main ���������̹�������ȡ���ɱ��ͬ�����롣"""
     repo = os.environ["GITHUB_REPOSITORY"]
     endpoint = f"repos/{repo}/actions"
     name = "close-input-" + day.isoformat()
@@ -204,7 +204,7 @@ def restore_close_input(folder, day, now):
         rows = api(f"{endpoint}/artifacts?name={name}&per_page=100",
                    "--paginate", "--jq", ".artifacts[] | @json")
     except subprocess.SubprocessError:
-        print(f"::warning::无法查询 {name}，实时取数仍须通过安全窗口")
+        print(f"::warning::�޷���ѯ {name}��ʵʱȡ������ͨ����ȫ����")
         return None
     for row in rows.splitlines():
         artifact = json.loads(row)
@@ -226,7 +226,7 @@ def restore_close_input(folder, day, now):
                 for filename in ("context.json", "batches.json"):
                     shutil.copyfile(Path(download) / filename, target / filename)
         except (subprocess.SubprocessError, OSError, KeyError, TypeError, ValueError):
-            print(f"::warning::无法使用运行 {run_id} 的 {name}，继续查找同日存档")
+            print(f"::warning::�޷�ʹ������ {run_id} �� {name}����������ͬ�մ浵")
             continue
         return dict(result, archived=True, archived_run=run_id)
     return None
@@ -239,24 +239,24 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
     from touzi.regime import build_macro_context
     from touzi.util import Cache
 
-    # 固定now供确定性测试；真实运行在慢请求返回后重新读取时钟。
+    # �̶�now��ȷ���Բ��ԣ���ʵ�����������󷵻غ����¶�ȡʱ�ӡ�
     fixed_now = now
     clock = lambda: fixed_now if fixed_now is not None else datetime.now(TZ)
     now = clock().astimezone(TZ)
     day = target_day or now.date()
     state = trading_day(day)
     if state is None:
-        raise ValueError(f"目标日期 {day} 不在核验交易日历内")
+        raise ValueError(f"Ŀ������ {day} ���ں��齻��������")
     if not state:
         return {"run": False, "status": "non_trading_day", "score_date": day.isoformat(),
-                "reason": "核验非交易日，无需收盘发布"}
-    # 手工盘中触发不得隐式重算昨日；定时任务必须携带固定目标日。
+                "reason": "����ǽ����գ��������̷���"}
+    # �ֹ����д���������ʽ�������գ���ʱ�������Я���̶�Ŀ���ա�
     if target_day is None and (now.hour, now.minute) < (15, 0):
-        return {"run": False, "status": "outside_window", "reason": "非核验交易日收盘时段"}
+        return {"run": False, "status": "outside_window", "reason": "�Ǻ��齻��������ʱ��"}
     previous = prior_manifest() if previous is None else previous
     if snapshot_covers(previous, day, now):
         return {"run": False, "status": "already_published", "score_date": day.isoformat(),
-                "reason": "目标日或更新日期已有合格收盘评分"}
+                "reason": "Ŀ���ջ�����������кϸ���������"}
     if restore is not None:
         archived = restore(folder, day, now)
         if archived is not None:
@@ -268,20 +268,20 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
     screener = Screener(cfg, cache=cache, as_of=pd.Timestamp(now.replace(tzinfo=None)))
     screener.capture_live_inputs = False
     universe = screener.load_universe()
-    # 清单必须为完整全市场底表，不能传入已经按市值截取的表。
+    # �嵥����Ϊ����ȫ�г��ױ������ܴ����Ѿ�����ֵ��ȡ�ı���
     if universe.empty or len(universe) > MAX_CODES or universe["code"].duplicated().any():
-        raise ValueError("全市场股票底表为空、重复或超限")
+        raise ValueError("ȫ�г���Ʊ�ױ�Ϊ�ա��ظ�����")
     eligible, rejected = screener.prefilter(universe)
     if eligible.empty:
-        raise ValueError("没有通过粗筛的候选，不覆盖历史合格结果")
+        raise ValueError("û��ͨ����ɸ�ĺ�ѡ����������ʷ�ϸ���")
     codes = sorted(eligible["code"].astype(str))
     quotes = fetch_realtime_quote(codes, screener.proxy)
     quote_checked_at = clock().astimezone(TZ)
     recovery_window(day, quote_checked_at)
-    # 每条都要求同一真实收盘日，失败的代码保留在候选集合并计入失败。
+    # ÿ����Ҫ��ͬһ��ʵ�����գ�ʧ�ܵĴ��뱣���ں�ѡ���ϲ�����ʧ�ܡ�
     accepted = {}
     if quotes is not None and len(quotes) and quotes["code"].duplicated().any():
-        raise ValueError("收盘报价代码重复，不接受混合截面")
+        raise ValueError("���̱��۴����ظ��������ܻ�Ͻ���")
     if quotes is not None and len(quotes):
         for _, quote in quotes.iterrows():
             try:
@@ -293,18 +293,18 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
             except (KeyError, TypeError, ValueError):
                 continue
     if len(set(codes) & set(accepted)) / len(codes) < .9:
-        raise ValueError("真实收盘日期/时间覆盖不足90%")
+        raise ValueError("��ʵ��������/ʱ�串�ǲ���90%")
     valid_quotes = quotes[quotes["code"].astype(str).isin(accepted)].copy()
     frozen, quote_at, coverage = _merge_live_quotes(eligible, valid_quotes)
     if quote_at is None or coverage < .9:
-        raise ValueError("全市场候选完整收盘行情覆盖不足90%")
+        raise ValueError("ȫ�г���ѡ�����������鸲�ǲ���90%")
     timestamps = sorted(accepted[c] for c in codes if c in accepted)
-    # 分片各条保留自己的原始时间；manifest使用本批最晚真实收盘时间。
+    # ��Ƭ���������Լ���ԭʼʱ�䣻manifestʹ�ñ���������ʵ����ʱ�䡣
     final_quote = timestamps[-1]
     macro = build_macro_context(cfg, cache=cache, proxy=screener.proxy, as_of=pd.Timestamp(now.replace(tzinfo=None)))
     if not math.isfinite(float(macro.macro_score)):
-        raise ValueError("宏观背景分不可用，不发布伪完整收盘结果")
-    # 所有批次共用截面底表、宏观、股息概览和债券基准，不按小批次重新排名。
+        raise ValueError("��۱����ֲ����ã�������α�������̽��")
+    # �������ι��ý���ױ�����ۡ���Ϣ������ծȯ��׼������С��������������
     context = {"schema_version": 1, "score_date": day.isoformat(), "quote_at": final_quote,
                "universe": universe.to_dict("records"),
                "eligible": frozen.to_dict("records"), "codes": codes,
@@ -324,18 +324,18 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
 
 
 def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, restore=None):
-    """保留名义目标与漏更记录，仅恢复仍处于真实收盘窗口的新目标。"""
+    """��������Ŀ����©����¼�����ָ��Դ�����ʵ���̴��ڵ���Ŀ�ꡣ"""
     observed = now if now is not None else datetime.now(TZ)
     if observed.tzinfo is None:
-        raise ValueError("调度核验时刻必须注明时区")
+        raise ValueError("���Ⱥ���ʱ�̱���ע��ʱ��")
     original = scheduled_target(created_at, schedule)
     created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     if created > observed + timedelta(minutes=1):
-        raise ValueError("运行创建时间在未来")
+        raise ValueError("���д���ʱ����δ��")
     state = trading_day(original)
     if state is None:
-        raise ValueError(f"目标日期 {original} 不在核验交易日历内")
-    # 公告休市本来无需生成评分，不将休市误记为漏更。
+        raise ValueError(f"Ŀ������ {original} ���ں��齻��������")
+    # �������б��������������֣������������Ϊ©����
     if not state:
         return prepare(folder, now=now, previous=previous, target_day=original)
     previous = prior_manifest() if previous is None else previous
@@ -357,7 +357,7 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, res
                 selected = latest
             else:
                 try:
-                    # 盘中不能抓昨日截面；原目标已发布则只做幂等确认。
+                    # ���в���ץ���ս��棻ԭĿ���ѷ�����ֻ���ݵ�ȷ�ϡ�
                     recovery_window(latest, observed)
                 except ValueError:
                     if not original_covered:
@@ -368,7 +368,7 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, res
             raise
     missed = selected != original and not original_covered
     if missed:
-        message = f"原目标 {original} 收盘漏更且已过窗；仅尝试恢复 {selected}，不补造原日期评分"
+        message = f"ԭĿ�� {original} ����©�����ѹ����������Իָ� {selected}��������ԭ��������"
         print("::warning::" + message)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -399,18 +399,18 @@ def worker(folder, code, output):
     screener._bond = context["bond"]
     meta = next(row for row in context["eligible"] if row["code"] == code)
     if code not in context["quote_times"]:
-        raise ValueError("该股票未返回有效完整收盘行情")
+        raise ValueError("�ù�Ʊδ������Ч������������")
     raw = screener._fetch_one(code)
     statements = raw.get("statements") or {}
     has_statement = any(frame is not None and len(frame) > 0 for frame in statements.values())
     if not has_statement and all(raw.get(key) is None or len(raw[key]) == 0 for key in ("pe_hist", "pb_hist", "div", "fin")):
-        raise ValueError("该股票必要明细全部不可用")
+        raise ValueError("�ù�Ʊ��Ҫ��ϸȫ��������")
     score_started = time.monotonic()
     emit_diagnostic(diagnostic, "score", "start")
     score = screener.score_one(meta, raw)
     emit_diagnostic(diagnostic, "score", "ok", score_started)
     if not math.isfinite(float(score.total)):
-        raise ValueError("未得到有效评分")
+        raise ValueError("δ�õ���Ч����")
     export_started = time.monotonic()
     emit_diagnostic(diagnostic, "export", "start")
     entry = public_entry(score, cfg, context["macro_score"], context["quote_times"][code])
@@ -426,9 +426,9 @@ def score_batch(folder, batch, output, workers=6, stock_timeout=90):
     row = next(row for row in batches if row["batch"] == batch)
     entries, failures, diagnostics = {}, {}, {}
     def one(code):
-        # 独立进程预算避免任何上游库永久阻塞线程退出；只终止本脚本创建的子进程。
+        # ��������Ԥ������κ����ο����������߳��˳���ֻ��ֹ���ű��������ӽ��̡�
         result_path = output / f"entry-{code}.json"
-        # 先覆盖本轮起点，避免重试在worker启动前失败时误读上轮侧车。
+        # �ȸ��Ǳ�����㣬����������worker����ǰʧ��ʱ������ֲ೵��
         emit_diagnostic(DiagnosticRecorder(result_path.with_suffix(".diagnostics.json")), "worker", "start")
         try:
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "worker", "--folder", str(folder),
@@ -436,9 +436,9 @@ def score_batch(folder, batch, output, workers=6, stock_timeout=90):
                            check=True, timeout=stock_timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return code, json.loads(result_path.read_text(encoding="utf-8")), None
         except subprocess.TimeoutExpired:
-            return code, None, "个股取数/评分超过进程预算"
+            return code, None, "����ȡ��/���ֳ�������Ԥ��"
         except (subprocess.CalledProcessError, OSError, ValueError):
-            return code, None, "个股必要数据或评分不可用"
+            return code, None, "���ɱ�Ҫ���ݻ����ֲ�����"
     output.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=max(1, min(workers, 8))) as pool:
         for future in as_completed(pool.submit(one, code) for code in row["codes"]):
@@ -448,10 +448,25 @@ def score_batch(folder, batch, output, workers=6, stock_timeout=90):
             else:
                 entries[code] = entry
             diagnostics[code] = read_diagnostics((output / f"entry-{code}.json").with_suffix(".diagnostics.json"))
-            # 每完成一只就持久化，任务终止仍可诊断真实进度。
+            # ÿ���һֻ�ͳ־û���������ֹ�Կ������ʵ���ȡ�
             atomic_json(output / "batch.json", {"batch": batch, "score_date": context["score_date"],
                         "expected": row["codes"], "entries": entries, "failures": failures,
                         "diagnostics": diagnostics})
+
+
+def validate_entry_financial_age(entry, now):
+    """����ʱ�ٴκ����ѼƷֵ�ָ�ꣻ����������ʧ�ܣ����ܽ���״̬�����ɷ֡�"""
+    analysis = entry.get("financial_analysis") or {}
+    for name, metric in (analysis.get("metrics") or {}).items():
+        if metric.get("status") != "ok":
+            continue
+        value = metric.get("fetched_at") if "fetched_at" in metric else analysis.get("fetched_at")
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (AttributeError, TypeError, ValueError) as error:
+            raise ValueError("����ʱ����ָ��ʵ�ʻ�ȡʱ����Ч��" + name) from error
+        if stamp.tzinfo is None or not now - timedelta(days=1) <= stamp <= now + timedelta(minutes=1):
+            raise ValueError("����ʱ����ָ��ʵ�ʻ�ȡʱ����ڻ�δ����" + name)
 
 
 def assemble(folder, results, output, now=None):
@@ -460,32 +475,40 @@ def assemble(folder, results, output, now=None):
     batches = json.loads((folder / "batches.json").read_text(encoding="utf-8"))
     flat = [code for batch in batches for code in batch["codes"]]
     if len(flat) != len(set(flat)) or set(flat) != set(context["codes"]):
-        raise ValueError("冻结批次与全市场候选集合不一致")
+        raise ValueError("����������ȫ�г���ѡ���ϲ�һ��")
     found = {}
     for path in Path(results).rglob("batch.json"):
         item = json.loads(path.read_text(encoding="utf-8"))
         if item["batch"] in found:
-            raise ValueError("批次结果重复")
+            raise ValueError("���ν���ظ�")
         found[item["batch"]] = item
     if set(found) != {b["batch"] for b in batches}:
-        raise ValueError("仍有批次没有完成，不覆盖上次收盘评分")
+        raise ValueError("��������û����ɣ��������ϴ���������")
     entries, failed, seen = {}, {}, set()
     for batch in batches:
         result = found[batch["batch"]]
         actual = set(result["entries"]) | set(result["failures"])
         if (result["score_date"] != context["score_date"] or actual != set(batch["codes"])
                 or set(result["entries"]) & set(result["failures"]) or actual & seen):
-            raise ValueError("批次日期、代码或完成计数不一致")
+            raise ValueError("�������ڡ��������ɼ�����һ��")
         seen |= actual
         entries.update(result["entries"])
         failed.update(result["failures"])
-    # 局部失败必须明确计数，覆盖过低则保持上一合格版。
+    built_at = now or datetime.now(TZ)
+    for code, entry in list(entries.items()):
+        try:
+            validate_entry_financial_age(entry, built_at)
+        except ValueError as error:
+            # ����ȫ��attemptedͳ�Ƽ���ȷʧ�ܣ�����ԭ90%�����Ž������ܷ񷢲���
+            failed[code] = str(error)
+            del entries[code]
+    # �ֲ�ʧ�ܱ�����ȷ���������ǹ����򱣳���һ�ϸ�档
     if len(entries) / len(context["codes"]) < .9:
-        raise ValueError("全市场评分成功覆盖不足90%，保留上次合格版")
+        raise ValueError("ȫ�г����ֳɹ����ǲ���90%�������ϴκϸ��")
     counts = {k: context[k] for k in ("market_total", "eligible_total", "excluded")}
     counts.update(attempted=len(seen), scored=len(entries), failed=len(failed))
     manifest, files = export_snapshot(entries, config(), context["score_date"], context["quote_at"], counts,
-                                      (now or datetime.now(TZ)).isoformat())
+                                      built_at.isoformat())
     write_snapshot(Path(output), files)
     atomic_json(Path(output) / "close-failures.json", {"score_date": context["score_date"], "failures": failed})
     return manifest
@@ -520,7 +543,7 @@ def main():
             if value.get("status") == "outside_window":
                 raise ValueError(value["reason"])
         except Exception as exc:
-            message = f"收盘漏更/准备失败（目标 {target or '当天'}）：{exc}"
+            message = f"����©��/׼��ʧ�ܣ�Ŀ�� {target or '����'}����{exc}"
             if os.environ.get("GITHUB_STEP_SUMMARY"):
                 with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                     summary.write(message + "\n")
@@ -540,12 +563,12 @@ def main():
     elif args.command == "outcome":
         result = workflow_outcome(json.loads(os.environ["CLOSE_NEEDS"]))
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            summary.write("收盘流水线结果：" + result + "\n")
+            summary.write("������ˮ�߽����" + result + "\n")
         print(result)
     elif args.command == "verify":
         if not snapshot_covers(prior_manifest(), args.score_date, datetime.now(TZ)):
-            raise ValueError("发布后未读到目标日合格评分，收盘漏更")
-        print("已确认数据分支存在目标日或更新的合格快照")
+            raise ValueError("������δ����Ŀ���պϸ����֣�����©��")
+        print("��ȷ�����ݷ�֧����Ŀ���ջ���µĺϸ����")
     elif args.command == "worker":
         worker(args.folder, args.code, args.output)
     elif args.command == "score":

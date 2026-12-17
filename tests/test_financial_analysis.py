@@ -1,4 +1,4 @@
-"""财务金额、五年窗口、评分及财务预警的确定性验证。"""
+"""��������괰�ڡ����ּ�����Ԥ����ȷ������֤��"""
 import copy
 from pathlib import Path
 import sys
@@ -17,10 +17,10 @@ NOW = "2026-10-23T10:00:00+08:00"
 
 
 def analysis(**kw):
-    return analyze_financials(statement_tables(**kw), "食品饮料", as_of=NOW)
+    return analyze_financials(statement_tables(**kw), "ʳƷ����", as_of=NOW)
 
 
-def quality(a, industry="食品饮料"):
+def quality(a, industry="ʳƷ����"):
     return score_quality({"roe": 20., "ocf_to_profit": 1., "profit_growth_std": .1,
                           "industry": industry, "financial_analysis": a}, load_config())
 
@@ -30,6 +30,56 @@ def checks(a):
 
 
 class FinancialAnalysisTests(unittest.TestCase):
+    def test_metric_fetch_times_follow_only_actual_dependencies(self):
+        tables = statement_tables(fetched="2026-10-23T09:00:00+08:00")
+        tables["llb"]["fetched_at"] = "2026-10-20T09:00:00+08:00"
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
+        self.assertEqual(a["fetched_at"], "2026-10-20T09:00:00+08:00")
+        for key in ["debt_equity", "annual_net_profit", "cumulative_net_profit"]:
+            self.assertEqual(a["metrics"][key]["status"], "ok")
+            self.assertEqual(a["metrics"][key]["fetched_at"], "2026-10-23T09:00:00+08:00")
+        self.assertEqual(a["metrics"]["capex_to_profit"]["status"], "stale")
+        self.assertEqual(a["metrics"]["capex_to_profit"]["fetched_at"], "2026-10-20T09:00:00+08:00")
+        tables = statement_tables()
+        tables["fzb"]["fetched_at"] = "2026-10-20T09:00:00+08:00"
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
+        self.assertEqual(a["metrics"]["debt_equity"]["status"], "stale")
+        self.assertEqual(a["metrics"]["capex_to_profit"]["status"], "ok")
+        self.assertEqual(a["metrics"]["capex_to_profit"]["fetched_at"], "2026-10-23T09:00:00+08:00")
+
+    def test_oldest_required_year_and_unrelated_old_report(self):
+        import pandas as pd
+        tables = statement_tables()
+        tables["lrb"].loc[0,"fetched_at"] = "2026-10-23T08:00:00+08:00"
+        extra = {**tables["lrb"].iloc[0].to_dict(),"report_date":"2010-12-31","fetched_at":"2026-10-01T08:00:00+08:00"}
+        tables["lrb"] = pd.concat([tables["lrb"],pd.DataFrame([extra])])
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
+        self.assertEqual(a["fetched_at"], extra["fetched_at"])
+        for key in ["capex_to_profit","cumulative_net_profit"]:
+            self.assertEqual(a["metrics"][key]["fetched_at"],"2026-10-23T08:00:00+08:00")
+            self.assertEqual(a["metrics"][key]["status"],"ok")
+        self.assertEqual(a["metrics"]["annual_net_profit"]["fetched_at"],"2026-10-23T09:00:00+08:00")
+
+    def test_unknown_naive_or_future_dependency_cannot_be_verified(self):
+        for value in [None,"bad","2026-10-23T09:00:00","2026-10-23T10:01:01+08:00"]:
+            tables = statement_tables()
+            tables["lrb"].loc[0,"fetched_at"] = value
+            a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
+            for key in ["capex_to_profit","cumulative_net_profit"]:
+                self.assertEqual(a["metrics"][key]["status"],"stale",value)
+                self.assertIsNone(a["metrics"][key]["fetched_at"],value)
+
+    def test_metric_time_preserves_existing_sixty_second_future_tolerance(self):
+        tables = statement_tables()
+        tables["fzb"]["fetched_at"] = "2026-10-23T10:01:00+08:00"
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
+        self.assertEqual(a["metrics"]["debt_equity"]["status"], "ok")
+        self.assertEqual(a["metrics"]["debt_equity"]["fetched_at"], "2026-10-23T10:01:00+08:00")
+        tables["fzb"]["fetched_at"] = "2026-10-23T10:01:01+08:00"
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
+        self.assertEqual(a["metrics"]["debt_equity"]["status"], "stale")
+        self.assertIsNone(a["metrics"]["debt_equity"]["fetched_at"])
+
     def test_exact_boundaries_and_continuous_scores(self):
         a = analysis()
         self.assertFalse(a["metrics"]["debt_equity"]["excellent"])
@@ -39,7 +89,7 @@ class FinancialAnalysisTests(unittest.TestCase):
         self.assertEqual(q.detail["financial_analysis"]["quality"]["coverage"], 1.)
         for key in ("sell_debt_equity", "sell_capex_to_profit"):
             self.assertTrue(checks(a)[key].hit)
-            self.assertEqual(checks(a)[key].level, "预警")
+            self.assertEqual(checks(a)[key].level, "Ԥ��")
         b = analysis(liabilities=79.99999, capex=24.99999)
         self.assertTrue(b["metrics"]["debt_equity"]["excellent"])
         self.assertTrue(b["metrics"]["capex_to_profit"]["excellent"])
@@ -56,7 +106,7 @@ class FinancialAnalysisTests(unittest.TestCase):
     def test_missing_year_does_not_slide_window(self):
         tables = statement_tables()
         tables["lrb"].loc[4, "report_date"] = "2020-12-31"
-        a = analyze_financials(tables, "食品饮料", as_of=NOW)
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
         self.assertEqual(a["window"]["years"], list(range(2021, 2026)))
         self.assertEqual(a["metrics"]["capex_to_profit"]["status"], "missing")
         self.assertFalse(checks(a)["sell_capex_to_profit"].known)
@@ -66,19 +116,19 @@ class FinancialAnalysisTests(unittest.TestCase):
         row = {**tables["lrb"].iloc[-1].to_dict(), "report_date": "2025-09-30", "net_profit": 9999.}
         import pandas as pd
         tables["lrb"] = pd.concat([tables["lrb"], pd.DataFrame([row])])
-        self.assertEqual(analyze_financials(tables, "食品饮料", as_of=NOW)["metrics"]["capex_to_profit"]["net_profit_sum"], 500.)
+        self.assertEqual(analyze_financials(tables, "ʳƷ����", as_of=NOW)["metrics"]["capex_to_profit"]["net_profit_sum"], 500.)
 
     def test_latest_revision_wins(self):
         tables = statement_tables()
         import pandas as pd
         revised = {**tables["lrb"].iloc[-1].to_dict(), "net_profit": 200., "source_updated_at": "2026-04-01T12:00:00+08:00"}
         tables["lrb"] = pd.concat([pd.DataFrame([revised]), tables["lrb"]])
-        self.assertEqual(analyze_financials(tables, "食品饮料", as_of=NOW)["metrics"]["capex_to_profit"]["net_profit_sum"], 600.)
+        self.assertEqual(analyze_financials(tables, "ʳƷ����", as_of=NOW)["metrics"]["capex_to_profit"]["net_profit_sum"], 600.)
 
     def test_loss_year_included_and_flagged(self):
         tables = statement_tables()
         tables["lrb"].loc[0, "net_profit"] = -100.
-        a = analyze_financials(tables, "食品饮料", as_of=NOW)
+        a = analyze_financials(tables, "ʳƷ����", as_of=NOW)
         self.assertEqual(a["loss_years"], [2021])
         self.assertEqual(a["metrics"]["capex_to_profit"]["net_profit_sum"], 300.)
 
@@ -107,12 +157,12 @@ class FinancialAnalysisTests(unittest.TestCase):
         self.assertEqual(analysis(fetched="2026-10-24T09:00:00+08:00")["status"], "stale")
 
     def test_industry_exemptions(self):
-        for industry in ("银行", "保险", "证券", "金融行业", "房地产"):
+        for industry in ("����", "����", "֤ȯ", "������ҵ", "���ز�"):
             a = analyze_financials(statement_tables(), industry, NOW)
             q = quality(a, industry)
             self.assertIsNone(q.detail["sub_scores"]["debt"])
             self.assertEqual(a["metrics"]["debt_equity"]["status"], "not_applicable")
-            self.assertEqual(q.detail["sub_scores"]["capex"] is None, industry != "房地产")
+            self.assertEqual(q.detail["sub_scores"]["capex"] is None, industry != "���ز�")
 
     def test_unknown_industry_retains_values_without_applying_generic_thresholds(self):
         a = analyze_financials(statement_tables(), "", NOW)
@@ -146,29 +196,29 @@ class FinancialAnalysisTests(unittest.TestCase):
         import pandas as pd
         now = "2027-05-01T10:00:00+08:00"
         tables = statement_tables(fetched="2027-05-01T09:00:00+08:00")
-        missing = analyze_financials(tables, "食品饮料", as_of=now)
+        missing = analyze_financials(tables, "ʳƷ����", as_of=now)
         self.assertEqual(missing["window"]["years"], list(range(2022, 2027)))
         self.assertEqual(missing["metrics"]["capex_to_profit"]["status"], "missing")
         for source in ("lrb", "llb", "fzb"):
             row = {**tables[source].iloc[-1].to_dict(), "report_date": "2026-12-31",
                    "source_updated_at": "2027-04-20T12:00:00+08:00"}
             tables[source] = pd.concat([tables[source], pd.DataFrame([row])], ignore_index=True)
-        complete = analyze_financials(tables, "食品饮料", as_of=now)
+        complete = analyze_financials(tables, "ʳƷ����", as_of=now)
         self.assertEqual(complete["metrics"]["capex_to_profit"]["net_profit_sum"], 500.)
         revised = {**tables["lrb"].iloc[-1].to_dict(), "net_profit": 200.,
                    "source_updated_at": "2027-04-30T12:00:00+08:00"}
         tables["lrb"] = pd.concat([tables["lrb"], pd.DataFrame([revised])], ignore_index=True)
-        self.assertEqual(analyze_financials(tables, "食品饮料", as_of=now)
+        self.assertEqual(analyze_financials(tables, "ʳƷ����", as_of=now)
                          ["metrics"]["capex_to_profit"]["net_profit_sum"], 600.)
 
     def test_same_scope_and_amount_fields(self):
-        raw = {"20241231": {"rCurrency": "CNY", "rType": "合并期末", "data": [
+        raw = {"20241231": {"rCurrency": "CNY", "rType": "�ϲ���ĩ", "data": [
             {"item_field": "RIGHAGGR", "item_value": "242011315120.60"},
             {"item_field": "PARESHARRIGH", "item_value": "999"},
             {"item_field": "TOTLIAB", "item_value": "50000000000"}]}}
         row = normalize_reports("600519", "fzb", raw, NOW).iloc[0]
         self.assertEqual(row["total_equity"], 242011315120.60)
-        for field, bad in (("rCurrency", "USD"), ("rType", "母公司期末")):
+        for field, bad in (("rCurrency", "USD"), ("rType", "ĸ��˾��ĩ")):
             changed = copy.deepcopy(raw)
             changed["20241231"][field] = bad
             with self.assertRaises(ValueError):
