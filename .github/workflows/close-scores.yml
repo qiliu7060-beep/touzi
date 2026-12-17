@@ -18,6 +18,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/close-scores.yml'
+      - '.github/refresh-request.json'
+      - 'scripts/production_request.py'
+      - 'tests/test_production_request.py'
       - '.github/workflows/close-freeze.yml'
       - 'scripts/close_batch.py'
       - 'scripts/publish_close.py'
@@ -63,12 +66,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: python -m unittest tests.test_close_snapshot tests.test_close_batch tests.test_close_schedule tests.test_buy_decision tests.test_sell_snapshot tests.test_holding_decision
+      - run: python -m unittest tests.test_production_request tests.test_close_snapshot tests.test_close_batch tests.test_close_schedule tests.test_buy_decision tests.test_sell_snapshot tests.test_holding_decision
 
   prepare:
     needs: check
     # 只有显式授权的启动提交可在push时精算；普通push仍只检查。
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[run-close]'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-close]')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -83,6 +86,10 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Validate explicitly authorized push target
+        id: request
+        if: github.event_name == 'push'
+        run: python scripts/production_request.py --request .github/refresh-request.json --github-output "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: data_cache
@@ -103,12 +110,16 @@ jobs:
         env:
           CLOSE_CREATED_AT: ${{ steps.anchor.outputs.created_at }}
           CLOSE_SCHEDULE: ${{ github.event.schedule }}
+          CLOSE_REQUEST_DATE: ${{ steps.request.outputs.score_date }}
           CLOSE_SCORE_DATE: ${{ inputs.score_date }}
           GH_TOKEN: ${{ github.token }}
         run: |
           args=(--created-at "$CLOSE_CREATED_AT" --schedule "$CLOSE_SCHEDULE")
           if [[ -n "$CLOSE_SCORE_DATE" ]]; then
             args+=(--score-date "$CLOSE_SCORE_DATE")
+          fi
+          if [[ -n "$CLOSE_REQUEST_DATE" ]]; then
+            args+=(--score-date "$CLOSE_REQUEST_DATE")
           fi
           python scripts/close_batch.py prepare --use-archive "${args[@]}" --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -199,7 +210,7 @@ jobs:
     name: Confirm close publication or explicit safe skip
     needs: [check, prepare, score, publish]
     # 默认success()会跳过失败/跳过的依赖，最终门禁必须always执行。
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[run-close]'))
+    if: always() && (github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-close]'))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

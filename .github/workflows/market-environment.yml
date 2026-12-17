@@ -1,15 +1,24 @@
 name: Daily market environment
+run-name: "Market environment · ${{ github.event_name }} · ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-market]'))) && 'publish' || 'checks only' }}"
 on:
   workflow_dispatch:
+    inputs:
+      score_date:
+        description: 目标交易日，留空取最近完整收盘
+        type: string
   push:
     branches: [main]
-    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', 'tests/test_market_collection.py', '.github/workflows/market-environment.yml']
+    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', 'tests/test_market_collection.py', 'tests/test_market_production.py', 'scripts/production_request.py', 'tests/test_production_request.py', '.github/refresh-request.json', '.github/workflows/market-environment.yml']
   pull_request:
-    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', 'tests/test_market_collection.py', '.github/workflows/market-environment.yml']
+    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', 'tests/test_market_collection.py', 'tests/test_market_production.py', 'scripts/production_request.py', 'tests/test_production_request.py', '.github/refresh-request.json', '.github/workflows/market-environment.yml']
   schedule:
     # 北京时间17:45首轮、18:45重试，仅采集仍可核验的日终截面。
     - cron: '45 9 * * 1-5'
     - cron: '45 10 * * 1-5'
+    # 晚间及次晨补偿；同日合格数据幂等跳过。
+    - cron: '45 13 * * 1-5'
+    - cron: '45 21 * * 1-5'
+    - cron: '45 23 * * 1-5'
 permissions:
   contents: read
 concurrency:
@@ -24,9 +33,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m unittest tests.test_market_environment tests.test_market_collection
+      - run: python -m unittest tests.test_market_environment tests.test_market_collection tests.test_market_production tests.test_production_request
   refresh:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-market]')))
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -42,8 +51,53 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install --disable-pip-version-check -r requirements.txt
-      - run: python scripts/build_market_environment.py
-      - run: python scripts/publish_market_environment.py --validate-only
-      - run: python scripts/publish_market_environment.py
+      - name: Validate explicit controlled-push date
+        id: request
+        if: github.event_name == 'push'
+        run: python scripts/production_request.py --request .github/refresh-request.json --github-output "$GITHUB_OUTPUT"
+      - name: Read verified published target before collection
+        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_SCORE_DATE: ${{ steps.request.outputs.score_date || inputs.score_date }}
+        run: |
+          args=()
+          if [[ -n "$TARGET_SCORE_DATE" ]]; then args+=(--score-date "$TARGET_SCORE_DATE"); fi
+          python scripts/publish_market_environment.py --preflight "${args[@]}" --github-output "$GITHUB_OUTPUT"
+      - name: Collect actual target-day evidence
+        if: steps.preflight.outputs.run == 'true'
+        env:
+          TARGET_SCORE_DATE: ${{ steps.preflight.outputs.score_date }}
+        run: python scripts/build_market_environment.py --score-date "$TARGET_SCORE_DATE"
+      - name: Validate target candidate
+        if: steps.preflight.outputs.run == 'true'
+        env:
+          TARGET_SCORE_DATE: ${{ steps.preflight.outputs.score_date }}
+        run: python scripts/publish_market_environment.py --validate-only --score-date "$TARGET_SCORE_DATE"
+      - name: Atomically publish target candidate
+        if: steps.preflight.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SCORE_DATE: ${{ steps.preflight.outputs.score_date }}
+        run: python scripts/publish_market_environment.py --score-date "$TARGET_SCORE_DATE"
+      - name: Verify actual published target even for safe idempotent skip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SCORE_DATE: ${{ steps.preflight.outputs.score_date }}
+        run: python scripts/publish_market_environment.py --verify --score-date "$TARGET_SCORE_DATE"
+
+  outcome:
+    name: Confirm actual market target publication
+    needs: [check, refresh]
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-market]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Fail unless real production and target verification succeeded
+        env:
+          MARKET_NEEDS: ${{ toJSON(needs) }}
+        run: python scripts/publish_market_environment.py --outcome

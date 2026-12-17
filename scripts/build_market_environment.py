@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import date, datetime
 import json
 from pathlib import Path
 import subprocess
@@ -55,7 +55,7 @@ def retry_network(operation, source, *, deadline, monotonic=None, sleep=None):
         return result
 
 
-def collect():
+def collect(target_day=None):
     import akshare as ak
     import pandas as pd
     from touzi.data.stock import fetch_realtime_quote
@@ -65,6 +65,8 @@ def collect():
     deadline = time.monotonic() + 270
     start = datetime.now(TZ)
     day = latest_close(start)
+    if target_day is not None and day != target_day:
+        raise ValueError("市场目标日期与真实日终截面不一致")
     next_day = adjacent_day(day,1)
     if next_day is None or start >= datetime.combine(next_day,datetime.min.time(),TZ).replace(hour=9,minute=30):
         raise ValueError('当前时段没有安全的日终报价截面')
@@ -114,13 +116,19 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',default='.market-output/market-environment-v1.json')
     parser.add_argument('--worker',action='store_true')
+    parser.add_argument('--score-date',type=date.fromisoformat)
     args=parser.parse_args()
     if args.worker:
-        write_context(collect(),args.output)
+        write_context(collect(args.score_date),args.output)
     else:
         # 整个第三方采集进程有上限，不能因分页或重试无限挂起。
-        subprocess.run([sys.executable,'-X','utf8',str(Path(__file__).resolve()),'--worker','--output',args.output],check=True,timeout=300)
+        command=[sys.executable,'-X','utf8',str(Path(__file__).resolve()),'--worker','--output',args.output]
+        if args.score_date is not None:
+            command.extend(['--score-date',args.score_date.isoformat()])
+        subprocess.run(command,check=True,timeout=300)
         value=validate_context(Path(args.output).read_bytes())
+        if args.score_date is not None and value['as_of'] != args.score_date.isoformat():
+            raise ValueError('市场产出日期未达到明确目标')
         print(json.dumps({'validated':True,'as_of':value['as_of'],'candidate':value['classification']['candidate']},ensure_ascii=False))
 
 if __name__=='__main__':
