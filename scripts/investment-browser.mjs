@@ -248,7 +248,7 @@ function macroContextElement(doc, tag, className, text) {
 }
 // 仅改宏观所属节点，保留持仓、金额输入、勾选草稿及details展开状态。
 export function createMacroEnvironment(doc, options) {
-  const state = { value: null, error: '', loading: false, lastAttempt: null, status: 'waiting' };
+  const state = { value: null, error: '', loading: false, lastAttempt: null, lastSuccess: null, status: 'waiting' };
   const now = options.now || (() => Date.now());
   const overview = [], rules = new Map(), inputs = new Map();
   let detail = null, detailStatus = null, detailSummary = null, detailSources = null, forcePending = false;
@@ -374,14 +374,14 @@ export function createMacroEnvironment(doc, options) {
     if (state.loading) { if (force) forcePending = true; return false; }
     const clock = now();
     if (!force && state.lastAttempt !== null && clock >= state.lastAttempt && clock - state.lastAttempt < 300000) return false;
-    state.lastAttempt = clock; state.loading = true; forcePending = false;
+    state.lastAttempt = clock; state.loading = true; forcePending = false; render();
     try {
       const response = await options.fetch(options.cloud ? '/api/investment/context' : INVESTMENT_CONTEXT_SOURCE,
         { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) });
       const next = await readInvestmentResponse(response);
       await validateInvestmentContext(next, now(), options.calendar, options.crypto || globalThis.crypto);
       if (state.value && macroContextRollback(state.value, next)) throw new Error('宏观环境版本倒退');
-      state.value = JSON.parse(JSON.stringify(next)); state.error = ''; return true;
+      state.value = JSON.parse(JSON.stringify(next)); state.error = ''; state.lastSuccess = now(); return true;
     } catch {
       state.error = '更新失败，保留原始日期的历史参考'; return false;
     } finally {

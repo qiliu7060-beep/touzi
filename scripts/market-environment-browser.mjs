@@ -225,10 +225,10 @@ function marketConfirmationChoices(value) {
 }
 export function createMarketResearch(doc, options) {
   const now = options.now || Date.now;
-  const state = { value: null, error: '', loading: false, lastAttempt: null, price: null, priceError: '', priceLoading: false, priceCode: '' };
+  const state = { value: null, error: '', loading: false, lastAttempt: null, lastSuccess: null, price: null, priceError: '', priceLoading: false, priceCode: '' };
   const confirmations = createReferenceConfirmations({ ...options, now });
   const main = doc.querySelector('main'), nodes = {}; let marketHost = null, priceHost = null, signature = null, requestId = 0;
-  if (main && /(?:^\/$|(?:index|macro)\.html$)/.test(options.path || '/')) {
+  if (main && /(?:^\/$|(?:^|\/)(?:index|macro)(?:\.html)?\/?$)/.test(options.path || '/')) {
     marketHost = doc.createElement('section'); marketHost.id = '__market-environment'; marketHost.className = 'card'; main.insertBefore(marketHost, main.firstChild);
     researchNode(doc, marketHost, 'h2', '', '当前市场行情');
     for (const [key, id] of [['title','candidate'],['status','status'],['evidence','evidence'],['reason','reason'],['missing','missing']]) nodes[key] = researchNode(doc, marketHost, 'p', '__market-' + id);
@@ -248,7 +248,7 @@ export function createMarketResearch(doc, options) {
     const code = button && button.getAttribute('data-reference-code');
     if (code && /^(?:6\d{5}|[03]\d{5})$/.test(code)) selectPrice(code);
   });
-  if (main && /(?:pick|my)\.html$/.test(options.path || '')) {
+  if (main && /(?:^|\/)(?:pick|my)(?:\.html)?\/?$/.test(options.path || '')) {
     priceHost = doc.createElement('section'); priceHost.id = '__price-reference'; priceHost.className = 'card'; main.insertBefore(priceHost, main.firstChild);
     const priceDetails = researchNode(doc, priceHost, 'details', '__price-details');
     researchNode(doc, priceDetails, 'summary', '', '预测情景参考（不决定加减仓）');
@@ -330,17 +330,17 @@ export function createMarketResearch(doc, options) {
     }
   }
   async function refresh(force = false) {
-    if (!marketHost && !priceHost) return false;
-    render(); if (doc.hidden) return false; await confirmations.load();
-    if (!marketHost || state.loading || !force && state.lastAttempt !== null && now() - state.lastAttempt < 300000) { render(); return false; }
-    state.lastAttempt = now(); state.loading = true;
+    if (!marketHost && !priceHost && !options.checkMarket) return false;
+    render(); if (doc.hidden) return false; if (marketHost || priceHost) await confirmations.load();
+    if (!marketHost && !options.checkMarket || state.loading || !force && state.lastAttempt !== null && now() - state.lastAttempt < 300000) { render(); return false; }
+    state.lastAttempt = now(); state.loading = true; options.onChange?.(state);
     try {
       const value = await readMarketReferenceResponse(await options.fetch(options.cloud ? '/api/market/environment' : MARKET_ENVIRONMENT_SOURCE, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) }));
       await validateMarketEnvironment(value, now(), options.calendar, options.crypto || globalThis.crypto);
       if (state.value && (value.as_of < state.value.as_of || Date.parse(value.built_at) < Date.parse(state.value.built_at))) throw new Error('市场版本倒退');
-      state.value = value; state.error = ''; return true;
+      state.value = value; state.error = ''; state.lastSuccess = now(); return true;
     } catch { state.error = '来源更新失败，保留原日期待复核'; return false; }
-    finally { state.loading = false; render(); }
+    finally { state.loading = false; render(); options.onChange?.(state); }
   }
   // 持仓表复用同一价格验证，仅缓存公开情景；私人股数和盈亏每次从当前台账计算。
   const holdingPrices = new Map(); let holdingLoading = false;

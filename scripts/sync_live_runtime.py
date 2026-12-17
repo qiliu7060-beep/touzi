@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("live-scoring.mts", "live-model-validation.mts", "market-calendar.mjs", "financial-coverage.mjs", "pick-financial.mjs", "close-browser.mjs", "close-score-validation.mts", "investment-browser.mjs", "market-environment-browser.mjs", "price-target-code.mjs", "holding-policy.mjs", "holding-policy-browser.mjs")
+FILES = ("live-scoring.mts", "live-model-validation.mts", "market-calendar.mjs", "financial-coverage.mjs", "pick-financial.mjs", "close-browser.mjs", "close-score-validation.mts", "investment-browser.mjs", "market-environment-browser.mjs", "price-target-code.mjs", "holding-policy.mjs", "holding-policy-browser.mjs", "data-freshness.mjs")
 
 
 def main():
@@ -30,7 +30,7 @@ def main():
     snippet += "\n" + (ROOT / "webapp/lib/close-browser.mjs").read_text(encoding="utf-8").replace("export ", "")
     snippet += "\n" + (ROOT / "webapp/lib/investment-browser.mjs").read_text(encoding="utf-8").replace("export ", "")
     snippet += "\n" + (ROOT / "webapp/lib/market-environment-browser.mjs").read_text(encoding="utf-8").replace("export ", "")
-    for module in ("price-target-code.mjs", "holding-policy.mjs", "holding-policy-browser.mjs"):
+    for module in ("price-target-code.mjs", "holding-policy.mjs", "holding-policy-browser.mjs", "data-freshness.mjs"):
         content = (ROOT / "webapp/lib" / module).read_text(encoding="utf-8")
         # 共享模块在独立应用中直接导入；旧页面按相同顺序合入，去掉单行模块导入。
         content = re.sub(r"^import [^\n]+;\n", "", content, flags=re.M).replace("export ", "")

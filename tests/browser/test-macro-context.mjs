@@ -142,7 +142,11 @@ async function exercise(create, label) {
     assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /官方披露 未知/);
     const disclosure = doc.querySelector('[data-macro-sources]'); disclosure.open = true;
     await controller.refresh(); assert.equal(requests, 1, '五分钟节流');
+    assert.equal(controller.state.lastSuccess,clock);
+    const successBeforeFailure=controller.state.lastSuccess;clock+=1000;
     fail = true; await controller.refresh(true);
+    assert.equal(controller.state.lastSuccess,successBeforeFailure,'失败不能变成最近检查成功');
+    assert.equal(controller.state.lastAttempt,clock);
     assert.equal(score.textContent, '55.55'); assert.equal(controller.state.status, 'historical');
     assert.match(doc.querySelector('[data-macro-card="score"] .kv span').textContent, /历史参考/);
     assert.match(doc.getElementById('__investment-result').textContent, /历史示例/);
@@ -152,6 +156,7 @@ async function exercise(create, label) {
     payload = structuredClone(fixture); payload.macro.rules.cpi.explain = '<img src=x onerror=alert(1)>'; signed(payload);
     payload.built_at = '2026-11-16T18:01:00+08:00'; payload.macro.computed_at = payload.built_at; signed(payload); clock += 60000;
     await controller.refresh(true); assert.equal(controller.state.status, 'ok');
+    assert.equal(controller.state.lastSuccess,clock,'合法新版本恢复后推进成功时间');
     assert.equal(doc.querySelector('img'), null, '外部解释只写textContent');
     assert.match(doc.querySelector('[data-macro-rule="cpi"]').textContent, /<img src=x/);
     assert.equal(disclosure.open, true);

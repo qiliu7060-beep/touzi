@@ -39,6 +39,7 @@ on:
       - 'scripts/check_close_snapshot.mjs'
       - 'scripts/close-score-validation.mts'
       - 'scripts/close-browser.mjs'
+      - 'scripts/data-freshness.mjs'
       - 'scripts/close_batch.py'
       - 'scripts/publish_close.py'
       - 'touzi/close_snapshot.py'

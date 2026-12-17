@@ -45,7 +45,7 @@ export function createHoldingPolicy(doc,options) {
     return nodes[key]=node;
   }
   function button(parent,id,text,handler){const node=hpBrowserNode(doc,parent,'button',id,text);node.type='button';node.addEventListener('click',handler);return node;}
-  if(main&&/(?:^|\/)my\.html$/.test(options.path||'')){
+  if(main&&/(?:^|\/)my(?:\.html)?\/?$/.test(options.path||'')){
     host=hpBrowserNode(doc,null,'section','__holding-policy');host.className='card';main.insertBefore(host,main.firstChild);
     hpBrowserNode(doc,host,'h2','','持仓操作计划');
     hpBrowserNode(doc,host,'p','','系统自动核验可计算的价格风险并给出主动作；未填写的资金及主观条件仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');

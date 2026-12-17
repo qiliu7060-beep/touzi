@@ -145,6 +145,7 @@ function harness(file) {
 for (const target of browserTestRuntimes(import.meta.url)) {
   const h = harness(target.file, target.cloud), controller = h.api.closeState;
   assert.equal(await h.api.loadCloseScores(true), true);
+  assert.equal(controller.state.lastSuccess,start,'真实校验成功后才记录检查成功时间');
   assert.equal(controller.state.index.length, 1001, '全池索引不受600动态模型或40跟踪行限制');
   assert.ok(h.doc.querySelector('main p.sub').textContent.includes('适用行业须同时满足原买入条件'));
   assert.ok(!h.doc.querySelector('main p.sub').textContent.includes('并非新增买入硬门槛'));
@@ -239,7 +240,10 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   assert.equal(h.api.closePickDrafts().length, 1);
   h.setNow(Date.parse('2026-10-26T15:30:00+08:00'));
   assert.equal(controller.isCurrent(), false);
+  const checkedBeforeFailure=controller.state.lastSuccess;
   h.setOffline(true); await controller.refresh([]);
+  assert.equal(controller.state.lastSuccess,checkedBeforeFailure,'读取失败不推进最近成功时间');
+  assert.ok(controller.state.lastAttempt>controller.state.lastSuccess);
   assert.equal(controller.state.status, 'delayed');
   assert.equal(controller.state.snapshot.score_date, date);
   assert.equal(controller.state.entries['000001'].total, 90, '网络失败不得清空历史固定分');

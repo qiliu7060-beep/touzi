@@ -471,7 +471,7 @@ function closePublicChanges(changed, previous, entries, snapshot, current, clock
 
 function createCloseBrowser(options) {
   const state = { snapshot: null, index: [], entries: {}, drafts: {}, query: '', action: '', page: 1, pageSize: 100,
-    visible: [], status: 'waiting', error: '', sourceFailure: false, lastAttempt: 0, loading: false, attempted: false };
+    visible: [], status: 'waiting', error: '', sourceFailure: false, lastSuccess: null, lastAttempt: 0, loading: false, attempted: false };
   const request = options.fetch;
   const now = options.now || (() => Date.now());
   const pending = new Map(), parts = new Map();
@@ -498,6 +498,7 @@ function createCloseBrowser(options) {
     state.status = payload.status === 'delayed' || !closeScoreIsCurrent(payload, now(), options.calendarCheck) ? 'delayed' : 'ok';
     state.error = Array.isArray(payload.errors) ? payload.errors.join('；') : '';
     state.sourceFailure = payload.source_failure === true || !!state.error && state.error !== '最新收盘评分尚未完成或超出已核验日历；当前显示历史收盘日期';
+    if (!state.sourceFailure) state.lastSuccess = now();
     if (setVisible) state.visible = viewCodes();
     notify(); return true;
   }
@@ -1104,7 +1105,7 @@ function macroContextElement(doc, tag, className, text) {
 }
 // 仅改宏观所属节点，保留持仓、金额输入、勾选草稿及details展开状态。
 function createMacroEnvironment(doc, options) {
-  const state = { value: null, error: '', loading: false, lastAttempt: null, status: 'waiting' };
+  const state = { value: null, error: '', loading: false, lastAttempt: null, lastSuccess: null, status: 'waiting' };
   const now = options.now || (() => Date.now());
   const overview = [], rules = new Map(), inputs = new Map();
   let detail = null, detailStatus = null, detailSummary = null, detailSources = null, forcePending = false;
@@ -1230,14 +1231,14 @@ function createMacroEnvironment(doc, options) {
     if (state.loading) { if (force) forcePending = true; return false; }
     const clock = now();
     if (!force && state.lastAttempt !== null && clock >= state.lastAttempt && clock - state.lastAttempt < 300000) return false;
-    state.lastAttempt = clock; state.loading = true; forcePending = false;
+    state.lastAttempt = clock; state.loading = true; forcePending = false; render();
     try {
       const response = await options.fetch(options.cloud ? '/api/investment/context' : INVESTMENT_CONTEXT_SOURCE,
         { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) });
       const next = await readInvestmentResponse(response);
       await validateInvestmentContext(next, now(), options.calendar, options.crypto || globalThis.crypto);
       if (state.value && macroContextRollback(state.value, next)) throw new Error('宏观环境版本倒退');
-      state.value = JSON.parse(JSON.stringify(next)); state.error = ''; return true;
+      state.value = JSON.parse(JSON.stringify(next)); state.error = ''; state.lastSuccess = now(); return true;
     } catch {
       state.error = '更新失败，保留原始日期的历史参考'; return false;
     } finally {
@@ -1477,10 +1478,10 @@ function marketConfirmationChoices(value) {
 }
 function createMarketResearch(doc, options) {
   const now = options.now || Date.now;
-  const state = { value: null, error: '', loading: false, lastAttempt: null, price: null, priceError: '', priceLoading: false, priceCode: '' };
+  const state = { value: null, error: '', loading: false, lastAttempt: null, lastSuccess: null, price: null, priceError: '', priceLoading: false, priceCode: '' };
   const confirmations = createReferenceConfirmations({ ...options, now });
   const main = doc.querySelector('main'), nodes = {}; let marketHost = null, priceHost = null, signature = null, requestId = 0;
-  if (main && /(?:^\/$|(?:index|macro)\.html$)/.test(options.path || '/')) {
+  if (main && /(?:^\/$|(?:^|\/)(?:index|macro)(?:\.html)?\/?$)/.test(options.path || '/')) {
     marketHost = doc.createElement('section'); marketHost.id = '__market-environment'; marketHost.className = 'card'; main.insertBefore(marketHost, main.firstChild);
     researchNode(doc, marketHost, 'h2', '', '当前市场行情');
     for (const [key, id] of [['title','candidate'],['status','status'],['evidence','evidence'],['reason','reason'],['missing','missing']]) nodes[key] = researchNode(doc, marketHost, 'p', '__market-' + id);
@@ -1500,7 +1501,7 @@ function createMarketResearch(doc, options) {
     const code = button && button.getAttribute('data-reference-code');
     if (code && /^(?:6\d{5}|[03]\d{5})$/.test(code)) selectPrice(code);
   });
-  if (main && /(?:pick|my)\.html$/.test(options.path || '')) {
+  if (main && /(?:^|\/)(?:pick|my)(?:\.html)?\/?$/.test(options.path || '')) {
     priceHost = doc.createElement('section'); priceHost.id = '__price-reference'; priceHost.className = 'card'; main.insertBefore(priceHost, main.firstChild);
     const priceDetails = researchNode(doc, priceHost, 'details', '__price-details');
     researchNode(doc, priceDetails, 'summary', '', '预测情景参考（不决定加减仓）');
@@ -1582,17 +1583,17 @@ function createMarketResearch(doc, options) {
     }
   }
   async function refresh(force = false) {
-    if (!marketHost && !priceHost) return false;
-    render(); if (doc.hidden) return false; await confirmations.load();
-    if (!marketHost || state.loading || !force && state.lastAttempt !== null && now() - state.lastAttempt < 300000) { render(); return false; }
-    state.lastAttempt = now(); state.loading = true;
+    if (!marketHost && !priceHost && !options.checkMarket) return false;
+    render(); if (doc.hidden) return false; if (marketHost || priceHost) await confirmations.load();
+    if (!marketHost && !options.checkMarket || state.loading || !force && state.lastAttempt !== null && now() - state.lastAttempt < 300000) { render(); return false; }
+    state.lastAttempt = now(); state.loading = true; options.onChange?.(state);
     try {
       const value = await readMarketReferenceResponse(await options.fetch(options.cloud ? '/api/market/environment' : MARKET_ENVIRONMENT_SOURCE, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(12000) }));
       await validateMarketEnvironment(value, now(), options.calendar, options.crypto || globalThis.crypto);
       if (state.value && (value.as_of < state.value.as_of || Date.parse(value.built_at) < Date.parse(state.value.built_at))) throw new Error('市场版本倒退');
-      state.value = value; state.error = ''; return true;
+      state.value = value; state.error = ''; state.lastSuccess = now(); return true;
     } catch { state.error = '来源更新失败，保留原日期待复核'; return false; }
-    finally { state.loading = false; render(); }
+    finally { state.loading = false; render(); options.onChange?.(state); }
   }
   // 持仓表复用同一价格验证，仅缓存公开情景；私人股数和盈亏每次从当前台账计算。
   const holdingPrices = new Map(); let holdingLoading = false;
@@ -1919,7 +1920,7 @@ function createHoldingPolicy(doc,options) {
     return nodes[key]=node;
   }
   function button(parent,id,text,handler){const node=hpBrowserNode(doc,parent,'button',id,text);node.type='button';node.addEventListener('click',handler);return node;}
-  if(main&&/(?:^|\/)my\.html$/.test(options.path||'')){
+  if(main&&/(?:^|\/)my(?:\.html)?\/?$/.test(options.path||'')){
     host=hpBrowserNode(doc,null,'section','__holding-policy');host.className='card';main.insertBefore(host,main.firstChild);
     hpBrowserNode(doc,host,'h2','','持仓操作计划');
     hpBrowserNode(doc,host,'p','','系统自动核验可计算的价格风险并给出主动作；未填写的资金及主观条件仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
@@ -2087,6 +2088,93 @@ function createHoldingPolicy(doc,options) {
   return {state,refresh,render,evaluate,select,saveAccount,savePlan};
 }
 
+
+// 页面读取状态与数据本身的时间分离；不请求数据、不改变策略门槛。
+function freshnessStamp(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const stamp = typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(stamp) && stamp > 0 ? stamp : null;
+}
+function freshnessDay(stamp) { return new Date(stamp + 28800000).toISOString().slice(0,10); }
+function freshnessExpected(now, calendar, calendarCheck) {
+  if (!Number.isFinite(now) || !calendar || calendarCheck && !calendarCheck(calendar)
+    || !Array.isArray(calendar.closures)) return null;
+  let day = freshnessDay(now);
+  if (day < calendar.start || day > calendar.end) return null;
+  const minute = new Date(now + 28800000).toISOString().slice(11,16);
+  if (minute < '15:00') day = new Date(Date.parse(day+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+  for (let i=0;i<40;i++) {
+    if(day < calendar.start) return null;
+    const weekday=new Date(day+'T12:00:00Z').getUTCDay();
+    if(weekday!==0&&weekday!==6&&!calendar.closures.some(r=>day>=r[0]&&day<=r[1])) return day;
+    day=new Date(Date.parse(day+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+  }
+  return null;
+}
+function buildFreshnessStatus({now,calendar,calendarCheck,close,macro,market,quotes}={}) {
+  const expected=freshnessExpected(now,calendar,calendarCheck);
+  const today=Number.isFinite(now)?freshnessDay(now):null;
+  const previous=today?freshnessExpected(Date.parse(today+'T14:59:00+08:00'),calendar,calendarCheck):null;
+  const minute=Number.isFinite(now)?new Date(now+28800000).toISOString().slice(11,16):'';
+  const items=[];
+  for(const [id,label,state,start] of [['close','收盘评分',close,'17:23'],['macro','宏观环境',macro,'17:35'],['market','行情分类',market,'17:45']]) {
+    const value=id==='close'?state?.snapshot:state?.value;
+    const date=id==='close'?value?.score_date:value?.as_of;
+    const built=value?.built_at||null, stamp=freshnessStamp(built);
+    const item={id,label,status:'unavailable',severity:'warning',message:'尚无有效数据，页面将自动检查',data_date:date||null,built_at:built,
+      last_attempt_at:freshnessStamp(state?.lastAttempt),last_success_at:freshnessStamp(state?.lastSuccess),expected_date:expected};
+    const failed=id==='close'?(state?.sourceFailure||!!state?.error&&state.sourceFailure!==false):!!state?.error;
+    if(failed){item.status='error';item.severity='error';item.message='读取或来源核验失败；保留原日期的最近有效结果，自动重试。'+(state.error||'来源读取失败');}
+    else if(!expected){item.status='unknown';item.message='交易日历无法核验，数据仅作历史参考';}
+    else if(!value){item.status=state?.loading?'loading':'unavailable';item.message=state?.loading?'正在检查数据，尚未成功核验':'尚无有效数据，页面将自动检查';}
+    else if(!/^\d{4}-\d{2}-\d{2}$/.test(date||'')||stamp===null||stamp>now+60000||date>today){item.status='invalid';item.severity='error';item.message='数据日期或生成时间无效，不能作为当前结果';}
+    else if(date>=expected){item.status='current';item.severity='ok';item.message='最近应有批次已读取核验';
+      if(state?.status==='historical'){item.status='stale';item.severity='warning';item.message='输入证据已过期，保留历史参考';}}
+    else if(expected===today&&date===previous){item.status=minute<start?'waiting':'pending';item.severity=minute<start?'info':'warning';
+      item.message=minute<start?'等待当日更新；首轮计划北京时间'+start+'启动':'当日新批次尚未发布，仍显示'+date+'数据；页面自动检查。首轮计划'+start+'启动，完成以实际发布为准';}
+    else {item.status='stale';item.message='数据过期 / 更新延迟；应有数据日 '+expected+'，当前仍为 '+date+'，自动检查恢复';}
+    if(id==='macro') item.message+='。月/季观测期与每日生成、检查时间分别保留';
+    items.push(item);
+  }
+  const q=quotes||{}, total=Number.isSafeInteger(q.total)&&q.total>=0?q.total:null;
+  const valid=Number.isSafeInteger(q.valid)&&q.valid>=0&&total!==null&&q.valid<=total?q.valid:null;
+  const quote={id:'quotes',label:'现价与价格止损',status:'unavailable',severity:'warning',message:'报价尚未核验',data_date:null,built_at:null,
+    last_attempt_at:freshnessStamp(q.lastAttempt),last_success_at:freshnessStamp(q.lastSuccess),expected_date:null,
+    source_from:q.source_from||null,source_to:q.source_to||null};
+  if(total===0){Object.assign(quote,{status:'idle',severity:'info',message:'无跟踪标的，无需请求报价'});}
+  else if(q.error){Object.assign(quote,{status:'error',severity:'error',message:'报价读取失败或部分缺失：'+q.error+'；有效 '+(valid??'未知')+' / '+(total??'未知')+'，自动重试'});}
+  else if(total!==null&&valid===total&&total>0){Object.assign(quote,{status:'current',severity:'ok',message:'有效报价 '+valid+' / '+total+'；逐股源时间及价格止损独立核验'});}
+  else if(total!==null){quote.message='报价过期、缺失或待核验；有效 '+(valid??'未知')+' / '+total+'，自动检查';quote.status='stale';}
+  items.push(quote);
+  const order=['ok','info','warning','error'];
+  return {severity:items.reduce((v,x)=>order.indexOf(x.severity)>order.indexOf(v)?x.severity:v,'ok'),items};
+}
+function freshnessTime(value) {
+  const stamp=freshnessStamp(value);
+  return stamp===null?'尚无成功记录 / 未提供':new Date(stamp+28800000).toISOString().slice(0,19).replace('T',' ');
+}
+function createFreshnessPanel(doc) {
+  let host=null,summary=null;const rows=new Map();
+  const colors={ok:'#166534',info:'#1e40af',warning:'#92400e',error:'#b91c1c'};
+  function node(parent,tag,text){const el=doc.createElement(tag);if(text)el.textContent=text;if(parent)parent.appendChild(el);return el;}
+  function render(model){
+    const main=doc.querySelector('main');if(!main||!doc.createElement)return;
+    if(!host){host=doc.getElementById('__data-freshness');if(!host){host=node(null,'section');host.id='__data-freshness';host.className='card';main.insertBefore(host,main.firstChild);}
+      const heading=node(host,'h2','数据自动更新状态');heading.style.margin='0 0 6px';summary=node(host,'p');summary.style.margin='4px 0';summary.setAttribute('role','status');
+      const explanation=node(host,'p','以下时间均为北京时间。数据所属日期、数据生成时间与本页检查成功时间不同；启动时间不保证完成时间。页面自动检查，异常恢复后自动解除提示。');explanation.className='small';explanation.style.margin='4px 0';explanation.style.fontSize='14px';}
+    // 其他模块可能在前面挂载卡片，保持状态区在页面顶部。
+    if(main.firstChild!==host)main.insertBefore(host,main.firstChild);
+    host.setAttribute('data-freshness-severity',model.severity);host.style.border='2px solid '+colors[model.severity];
+    summary.textContent=model.severity==='error'?'更新检查失败，请留意以下异常':model.severity==='warning'?'部分数据尚未更新或已过期，请留意以下状态':'自动检查已启用';
+    summary.style.fontWeight='700';summary.style.color=colors[model.severity];
+    for(const item of model.items){let row=rows.get(item.id);if(!row){const box=node(host,'div');box.setAttribute('data-freshness-item',item.id);box.style.padding='6px 0';box.style.fontSize='14px';box.style.borderTop='1px solid #d1d5db';row={box,title:node(box,'strong'),message:node(box,'span'),times:node(box,'p')};rows.set(item.id,row);}
+      row.box.setAttribute('data-freshness-status',item.status);row.title.textContent=item.label;row.title.style.color=colors[item.severity];row.message.textContent=' · '+item.message;row.times.style.margin='2px 0 0';row.times.style.fontSize='14px';
+      row.times.textContent=(item.id==='quotes'?'行情源时间 '+freshnessTime(item.source_from)+' ～ '+freshnessTime(item.source_to):'数据日 '+(item.data_date||'未提供')+'；最后生成时间 '+freshnessTime(item.built_at))
+        +'；本页最近检查成功 '+freshnessTime(item.last_success_at)+'；最近尝试 '+freshnessTime(item.last_attempt_at);row.times.className='small';
+    }
+  }
+  return {render};
+}
   // MARKET_CALENDAR_END
 
   // Node 里跑单元测试时没有 window / document，所以全部做存在性判断。
@@ -2100,6 +2188,41 @@ function createHoldingPolicy(doc,options) {
   var IV = (SITE.interval || 15) * 1000;
   var LEDGER_KEY = 'touzi.ledger.v1';
 
+
+  // 本页读取时间与数据源时间分开；只复用现有调度链，不另起定时器。
+  var FRESHNESS_PANEL = null;
+  var QUOTE_FRESHNESS = { lastAttempt: null, lastSuccess: null, error: '' };
+  function renderDataFreshness() {
+    if (!HAS_DOM || !document.querySelector || !document.createElement || typeof createFreshnessPanel !== 'function') return;
+    var intro = document.querySelector('main p.sub');
+    if (intro && /宏观评分每周|开盘后和收盘后发布/.test(intro.textContent || '')) {
+      intro.textContent = intro.textContent.replace(/个股评分在交易日开盘后和收盘后发布，宏观评分每周更新一次(?:，页面显示实际生成时间。)?/, '评分与行情判断每个交易日收盘后自动更新，宏观每天检查来源；页面明确显示数据时间和更新异常。');
+    }
+    if (!FRESHNESS_PANEL) FRESHNESS_PANEL = createFreshnessPanel(document);
+    var codes = typeof wantedCodes === 'function' ? wantedCodes() : [], quotes = QUOTES || {}, times = [], valid = 0;
+    codes = codes.filter(function (code, i) { return codes.indexOf(code) === i; });
+    codes.forEach(function (code) {
+      var q = quotes[code];
+      if (!q || String(q.code || '') !== code) return;
+      var time = sourceTime(q.quote_ts);
+      if (isFinite(time) && time <= Date.now() + 60000) times.push(time);
+      if (quoteFresh(q, Date.now())) valid++;
+    });
+    FRESHNESS_PANEL.render(buildFreshnessStatus({ now: Date.now(), calendar: MARKET_CALENDAR, calendarCheck: validCalendar,
+      close: CLOSE && CLOSE.state, macro: INVESTMENT_VIEW && INVESTMENT_VIEW.state, market: MARKET_RESEARCH && MARKET_RESEARCH.state,
+      quotes: { total: codes.length, valid: valid, source_from: times.length ? Math.min.apply(null, times) : null,
+        source_to: times.length ? Math.max.apply(null, times) : null, lastAttempt: QUOTE_FRESHNESS.lastAttempt,
+        lastSuccess: QUOTE_FRESHNESS.lastSuccess, error: QUOTE_FRESHNESS.error } }));
+  }
+  function receivedFreshnessQuotes(quotes, error) {
+    QUOTE_FRESHNESS.error = error || '';
+    var valid = !error && wantedCodes().some(function (code) {
+      var quote = quotes && quotes[code];
+      return !!quote && String(quote.code || '') === code && quoteFresh(quote, Date.now());
+    });
+    if (valid) QUOTE_FRESHNESS.lastSuccess = Date.now();
+    renderDataFreshness();
+  }
 
   // 公共评分只读取不可变收盘结果；实时价格永远不重算这些分数。
   var CLOSE_VIEW = null;
@@ -2130,7 +2253,7 @@ function createHoldingPolicy(doc,options) {
       
     }
     if (HAS_DOM) {
-      renderCloseSelection(); renderPickFinancials(); renderFinancials(); refreshBuildState();
+      renderCloseSelection(); renderPickFinancials(); renderFinancials(); refreshBuildState(); renderDataFreshness();
       // 评分与报价异步到达；只用当前账户已加载的台账/报价重算，不另起网络链。
       var payload = withSummary(buildPayload());
       var signature = structSig(payload);
@@ -2149,7 +2272,7 @@ function createHoldingPolicy(doc,options) {
     if (!HAS_DOM || !document.createElement || !document.querySelectorAll) { return; }
     if (!CLOSE_VIEW) {
       var path = W.location && W.location.pathname || '';
-      CLOSE_VIEW = createCloseSelectionView(document, CLOSE, { onReference: function (code) { W.__referencePrice(code); }, isPickPage: /(?:pick|\/pick\.html)/.test(path),
+      CLOSE_VIEW = createCloseSelectionView(document, CLOSE, { onReference: function (code) { W.__referencePrice(code); }, isPickPage: /(?:^|\/)pick(?:\.html)?\/?$/.test(path),
         onRendered: function () { renderPickFinancials(); } });
       var originalAll = W.__pickAll;
       W.__pickAll = function (which) {
@@ -2173,7 +2296,8 @@ function createHoldingPolicy(doc,options) {
       owner: function () { return 'local'; }, storage: W.localStorage,
       fetch: function (url, init) { return fetch(url, init); },
       quoteFresh: function (quote, now) { return calendarQuoteFresh(quote, now, MARKET_CALENDAR); },
-      onPriceChange: function () { renderLive(); },
+      checkMarket: true, onChange: function () { renderDataFreshness(); },
+      onPriceChange: function () { renderLive(); renderDataFreshness(); },
       selectedCode: function () { var el = document.getElementById('__financialcode'); return el && el.value || ''; },
       exitPlan: function (stockCode, scenarios) {
         var rows = LEDGER.filter(function (h) { return String(h['代码']) === stockCode; });
@@ -2182,7 +2306,7 @@ function createHoldingPolicy(doc,options) {
       }
     });
     MARKET_RESEARCH.refresh();
-    if (/(?:^|\/)my\.html$/.test((W.location && W.location.pathname) || '')) {
+    if (/(?:^|\/)my(?:\.html)?\/?$/.test((W.location && W.location.pathname) || '')) {
       MARKET_RESEARCH.loadHoldingPrices(LEDGER.map(function (h) { return String(h['代码']); }));
     }
   }
@@ -2259,7 +2383,7 @@ function createHoldingPolicy(doc,options) {
   var INVESTMENT_VIEW = null;
   function refreshInvestment() {
     if (!HAS_DOM || !document.querySelector || !document.createElement) return;
-    if (!INVESTMENT_VIEW) INVESTMENT_VIEW = createMacroEnvironment(document, {cloud: false, now: Date.now, path: (W.location && W.location.pathname) || '', calendar: MARKET_CALENDAR, fetch: function(url, init) { return fetch(url, init); }});
+    if (!INVESTMENT_VIEW) INVESTMENT_VIEW = createMacroEnvironment(document, {cloud: false, now: Date.now, path: (W.location && W.location.pathname) || '', calendar: MARKET_CALENDAR, fetch: function(url, init) { return fetch(url, init); }, onChange: function () { renderDataFreshness(); }});
     INVESTMENT_VIEW.refresh();
   }
   function loadCloseScores(force) {
@@ -3515,6 +3639,7 @@ function createHoldingPolicy(doc,options) {
 
   function tick() {
     TIMER = null;
+    renderDataFreshness();
     if (BUSY || document.hidden) { schedule(IV); return; }
     refreshBuildState();
     renderPickFinancials();
@@ -3523,8 +3648,9 @@ function createHoldingPolicy(doc,options) {
     refreshInvestment();
     refreshMarketResearch();
     refreshHoldingPolicy();
+    QUOTE_FRESHNESS.lastAttempt = Date.now(); renderDataFreshness();
     fetchQuotes(wantedCodes(), function (q, err) {
-      QUOTES = q;
+      QUOTES = q; receivedFreshnessQuotes(q, err);
       if (HOLDING_POLICY) { HOLDING_POLICY.render(); }
       var p = withSummary(buildPayload(err));
       var sig = structSig(p);
@@ -3837,6 +3963,7 @@ function createHoldingPolicy(doc,options) {
   }
 
   function boot() {
+    renderDataFreshness();
     renderCloseSelection();
     renderFinancials();
     loadLedger();
@@ -3851,6 +3978,7 @@ function createHoldingPolicy(doc,options) {
   if (HAS_DOM) {
     // 切回这个标签页就立刻刷一次，别让用户对着旧价格发呆
     document.addEventListener('visibilitychange', function () {
+      renderDataFreshness();
       if (!document.hidden) { CLOSE.state.lastAttempt = 0; if (INVESTMENT_VIEW) INVESTMENT_VIEW.invalidate(); tickSoon(); }
     });
     if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', boot); }

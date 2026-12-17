@@ -34,7 +34,7 @@ async function exercise(create,label){
   if(failRead)throw Error('read unavailable');
   return Response.json(url==='/api/holding-account'?account:plans,{headers:{'X-Holding-Actor':serverActor}});
  };
- const view=create(doc,{path:'/legacy/my.html',cloud:true,owner:()=>owner,now:()=>clock,calendar,getLedger:()=>ledger,getQuotes:()=>({'600989':{code:'600989',price:12,quote_ts:'2026-12-16T16:15:00+08:00'}}),getFees:()=>fees,buyFees:buy,sellFees:sell,quoteFresh:()=>true,fetch:fetcher,storage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)},confirm:()=>true});
+ const view=create(doc,{path:'/legacy/my',cloud:true,owner:()=>owner,now:()=>clock,calendar,getLedger:()=>ledger,getQuotes:()=>({'600989':{code:'600989',price:12,quote_ts:'2026-12-16T16:15:00+08:00'}}),getFees:()=>fees,buyFees:buy,sellFees:sell,quoteFresh:()=>true,fetch:fetcher,storage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)},confirm:()=>true});
  assert.equal(view.evaluate('600989').action,'待复核','尚未读回不能把null计划当作新用户');
  await view.refresh();assert.equal(requests,2);await view.refresh();assert.equal(requests,2,'行情刷新不反复读取私人数据');
  assert.equal(view.evaluate('600989').action,'持有观察');assert.equal(view.evaluate('600989').proposal.remaining_shares,1000);

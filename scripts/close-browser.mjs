@@ -128,7 +128,7 @@ export function closePublicChanges(changed, previous, entries, snapshot, current
 
 export function createCloseBrowser(options) {
   const state = { snapshot: null, index: [], entries: {}, drafts: {}, query: '', action: '', page: 1, pageSize: 100,
-    visible: [], status: 'waiting', error: '', sourceFailure: false, lastAttempt: 0, loading: false, attempted: false };
+    visible: [], status: 'waiting', error: '', sourceFailure: false, lastSuccess: null, lastAttempt: 0, loading: false, attempted: false };
   const request = options.fetch;
   const now = options.now || (() => Date.now());
   const pending = new Map(), parts = new Map();
@@ -155,6 +155,7 @@ export function createCloseBrowser(options) {
     state.status = payload.status === 'delayed' || !closeScoreIsCurrent(payload, now(), options.calendarCheck) ? 'delayed' : 'ok';
     state.error = Array.isArray(payload.errors) ? payload.errors.join('；') : '';
     state.sourceFailure = payload.source_failure === true || !!state.error && state.error !== '最新收盘评分尚未完成或超出已核验日历；当前显示历史收盘日期';
+    if (!state.sourceFailure) state.lastSuccess = now();
     if (setVisible) state.visible = viewCodes();
     notify(); return true;
   }

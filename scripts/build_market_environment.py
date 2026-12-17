@@ -8,11 +8,51 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from http.client import RemoteDisconnected
+from urllib.error import HTTPError, URLError
+import socket
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'vendor'),str(ROOT)]
 from touzi.market_calendar import TZ, adjacent_day
 from touzi.market_environment import SOURCES, build_context, latest_close, validate_context
+
+
+def temporary_network_error(error):
+    """只重试连接/超时错误，不把校验、证书或文件错误当作暂时故障。"""
+    if isinstance(error, (ConnectionError, TimeoutError, RemoteDisconnected)):
+        return True
+    if isinstance(error, URLError) and not isinstance(error, HTTPError):
+        return isinstance(error.reason, (ConnectionError, TimeoutError, RemoteDisconnected, socket.gaierror))
+    try:
+        from requests.exceptions import ConnectionError as RequestConnectionError, Timeout, SSLError
+    except ImportError:
+        return False
+    return isinstance(error, (RequestConnectionError, Timeout)) and not isinstance(error, SSLError)
+
+
+def retry_network(operation, source, *, deadline, monotonic=None, sleep=None):
+    """同源至多三次；预算耗尽不再请求，外层300秒进程仍负责硬超时。"""
+    monotonic = monotonic or time.monotonic
+    sleep = sleep or time.sleep
+    for attempt in range(1, 4):
+        if monotonic() >= deadline:
+            raise TimeoutError('市场采集时间预算已耗尽：' + source)
+        try:
+            result = operation()
+        except Exception as error:
+            if not temporary_network_error(error) or attempt == 3:
+                raise
+            delay = 2 ** attempt
+            if monotonic() + delay >= deadline:
+                raise TimeoutError('市场采集重试时间预算不足：' + source) from error
+            # 只记录源标识和错误类型，不将请求头/令牌或完整异常对象写进日志。
+            print(f'市场来源暂时失败 source={source} attempt={attempt}/3 error={type(error).__name__} retry_in={delay}s', file=sys.stderr)
+            sleep(delay)
+            continue
+        if monotonic() >= deadline:
+            raise TimeoutError('市场采集时间预算已耗尽：' + source)
+        return result
 
 
 def collect():
@@ -21,13 +61,15 @@ def collect():
     from touzi.data.stock import fetch_realtime_quote
     from scripts.close_batch import bound_http
     bound_http()
+    # 给结果验证预留时间，且不得放宽外层进程的300秒硬上限。
+    deadline = time.monotonic() + 270
     start = datetime.now(TZ)
     day = latest_close(start)
     next_day = adjacent_day(day,1)
     if next_day is None or start >= datetime.combine(next_day,datetime.min.time(),TZ).replace(hour=9,minute=30):
         raise ValueError('当前时段没有安全的日终报价截面')
     fetched = {}
-    universe = ak.stock_info_a_code_name()
+    universe = retry_network(ak.stock_info_a_code_name, SOURCES[0], deadline=deadline)
     codes = sorted(set(str(c).zfill(6) for c in universe['code']))
     if not 4000 <= len(codes) <= 10000:
         raise ValueError('全市场股票底表异常，不使用筛选池替代')
@@ -45,7 +87,7 @@ def collect():
     fetched[SOURCES[1]] = datetime.now(TZ).isoformat()
     indices = {}
     for key,symbol,source in [('large','sh000300',SOURCES[2]),('small','sh000852',SOURCES[3])]:
-        data = ak.stock_zh_index_daily(symbol=symbol)
+        data = retry_network(lambda: ak.stock_zh_index_daily(symbol=symbol), source, deadline=deadline)
         rows = []
         for row in data.tail(200).to_dict('records'):
             rows.append({'date':str(pd.Timestamp(row['date']).date()), **{k:float(row[k]) for k in ('open','high','low','close','volume')}})
@@ -54,6 +96,8 @@ def collect():
     end = datetime.now(TZ)
     if latest_close(end) != day:
         raise ValueError('采集跨越新的收盘边界，拒绝混合日期')
+    if time.monotonic() >= deadline:
+        raise TimeoutError('市场采集时间预算已耗尽')
     return build_context(codes,quotes,indices,fetched,end)
 
 

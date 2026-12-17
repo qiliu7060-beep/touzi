@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', '.github/workflows/market-environment.yml']
+    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', 'tests/test_market_collection.py', '.github/workflows/market-environment.yml']
   pull_request:
-    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', '.github/workflows/market-environment.yml']
+    paths: ['touzi/market_environment.py', 'scripts/build_market_environment.py', 'scripts/publish_market_environment.py', 'tests/test_market_environment.py', 'tests/test_market_collection.py', '.github/workflows/market-environment.yml']
   schedule:
     # 北京时间17:45首轮、18:45重试，仅采集仍可核验的日终截面。
     - cron: '45 9 * * 1-5'
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m unittest tests.test_market_environment
+      - run: python -m unittest tests.test_market_environment tests.test_market_collection
   refresh:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: check
