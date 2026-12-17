@@ -45,9 +45,13 @@ export function evaluateHoldingPolicy(input) {
   const {code,quote,calendar,fees}=input, now=input.now==null?Date.now():input.now;
   const day=Number.isFinite(now)?new Date(now+28800000).toISOString().slice(0,10):'';
   const missing=[],warnings=[];
+  // 缺省仅兼容纯函数旧调用；真实页面必须明确私人资料读取状态。
+  const readState=input.plan_read_state===undefined?'ready':input.plan_read_state;
+  const readReady=readState==='ready';
+  if(!readReady)missing.push(readState==='loading'?'个人计划正在读取，尚未核验':'个人计划读取失败或状态未核验');
   const position={shares:null,cost:null,buy_fee:null,tradable_shares:null};
   const proposal={side:'none',desired_shares:null,shares:null,remaining_shares:null,amount:null,fee:null,cash_delta:null,cash_after:null,nav_after:null,weight_after:null,cost_allocated:null,net_pnl:null,post_cost:null,liquidation_pnl:null};
-  const result={code,action:'待复核',status:'pending',rules:[],price:null,quote_at:quote?.quote_ts||null,position,stops:{capital5:null,position10:null},proposal,missing,warnings,review_matches:false,proposal_key:''};
+  const result={code,action:'待复核',status:'pending',rules:[],historical_risks:[],price:null,quote_at:quote?.quote_ts||null,position,stops:{capital5:null,position10:null},proposal,missing,warnings,review_matches:false,proposal_key:''};
   const lots=Array.isArray(input.lots)?input.lots.filter(r=>String(r['代码'])===code):[];
   let q=0,cost=0,buyFee=0,eligible=0,validLots=lots.length>0,quantityKnown=lots.length>0,datesKnown=!!calendar&&day>=calendar.start&&day<=calendar.end;
   const feeValid=fees && typeof fees.buy==='function' && typeof fees.sell==='function' && typeof fees.key==='string' && fees.key.length>0;
@@ -79,10 +83,11 @@ export function evaluateHoldingPolicy(input) {
   const minute=Number.isFinite(now)?new Date(now+28800000).toISOString().slice(11,16):'';
   if(fresh&&(!HPopen(day,calendar)||!(minute>='09:30'&&minute<'11:30'||minute>='13:00'&&minute<'15:00')))warnings.push('当前非连续交易时段，最近报价和股数仅作计划参考，不代表即时可成交');
   const rawPlan=input.plan, plan=validHoldingPlan(rawPlan,now)&&rawPlan.code===code?rawPlan:null;
-  if(rawPlan&&!plan)missing.push('个人计划格式无效，需重新核对');
+  if(rawPlan!=null&&!plan)missing.push('个人计划格式无效，需重新核对');
   const key=holdingPositionKey(lots);
   const review=!!plan&&quantityKnown&&!!plan.reviewed_at&&plan.position_key===key&&plan.fees_key===fees?.key&&plan.reviewed_shares===q;
   result.review_matches=review;
+  if(plan?.reviewed_at&&!review)result.historical_risks=HP_CHECKS.flatMap((field,i)=>plan.checks[field]===true?[{id:i+2,reviewed_at:plan.reviewed_at}]:[]);
   if(!review)missing.push('持仓或费率尚未确认，或已变化；请更新已实现盈亏并重新复核');
   const sellNet=priceCents=>{
     if(!validLots)return null;const gross=priceCents*q;if(!Number.isSafeInteger(gross)||gross>HP_LIMIT*100)return null;
@@ -122,7 +127,11 @@ export function evaluateHoldingPolicy(input) {
   if(rules[6].known&&result.stops.position10===null)rules[6].reason+='；有效价格范围内没有单一触发价';
   const exits=rules.filter(r=>[1,2,3,7].includes(r.id)&&r.hit===true),reduces=rules.filter(r=>[4,5,6].includes(r.id)&&r.hit===true);
   const complete=rules.every(r=>r.known),star=code.startsWith('688');
-  if(exits.length)result.action='退出';else if(reduces.length)result.action='减仓';else if(complete&&fresh)result.action='持有';
+  if(exits.length)result.action='退出';
+  else if(reduces.length)result.action='减仓';
+  else if(result.historical_risks.length)result.action='历史风险待确认';
+  else if(complete&&fresh&&readReady)result.action='持有';
+  else if(readReady&&(rawPlan==null||plan)&&validLots&&quantityKnown&&fresh&&rules[6].known&&rules[6].hit===false)result.action='持有观察';
   result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
   if(!quantityKnown){result.status='pending';return result;}
   if(result.action==='退出'||result.action==='减仓'){
@@ -149,9 +158,9 @@ export function evaluateHoldingPolicy(input) {
         if(validLots){const allocated=Math.round(cost*count/q);Object.assign(proposal,{cost_allocated:allocated/100,net_pnl:(gross-fee-allocated)/100,post_cost:(cost-allocated)/100});}
       }
     }else Object.assign(proposal,{amount:0,fee:0,cash_delta:0,cost_allocated:validLots?0:null,net_pnl:null,post_cost:validLots?cost/100:null});
-  }else if(result.action==='持有'){
+  }else if(result.action==='持有'||result.action==='持有观察'){
     proposal.desired_shares=0;proposal.shares=0;proposal.remaining_shares=q;proposal.post_cost=cost/100;proposal.fee=0;proposal.cash_delta=0;
-    if(plan.allow_add){
+    if(result.action==='持有'&&complete&&readReady&&review&&plan?.allow_add){
       const account=validHoldingAccount(input.account,now)?input.account:null;
       if(plan.add_budget===null||account?.cash===null||!account){missing.push('允许加仓但尚缺本次预算或当前可用现金');}
       else{
@@ -176,7 +185,7 @@ export function evaluateHoldingPolicy(input) {
     if(account.nav+0.005<q*result.price){missing.push('账户资产基准小于当前持仓市值，请更新');}
     else{const nav=HPcent(account.nav-proposal.fee);if(nav!==null&&nav>0&&proposal.remaining_shares!==null){proposal.nav_after=nav/100;proposal.weight_after=proposal.remaining_shares*result.price/(nav/100);}}
   }else missing.push('操作后仓位需当前账户资产基准');
-  result.status=result.action==='待复核'?'pending':missing.length||warnings.length?'partial':'ok';
+  result.status=['待复核','历史风险待确认'].includes(result.action)?'pending':result.action==='持有观察'||missing.length||warnings.length?'partial':'ok';
   result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
   return result;
 }

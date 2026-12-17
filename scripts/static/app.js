@@ -351,22 +351,44 @@ function sortCloseIndex(index) {
 }
 
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
-function closeScoreIsCurrent(snapshot, now, calendarCheck) {
-  const calendar = snapshot && snapshot.trading_calendar;
-  if (!snapshot || !calendar || calendarCheck && !calendarCheck(calendar)) return false;
+function closeExpectedDate(calendar, now, calendarCheck) {
+  if (!calendar || calendarCheck && !calendarCheck(calendar)) return null;
   const local = new Date(now + 28800000);
   let day = local.toISOString().slice(0, 10);
-  if (day < calendar.start || day > calendar.end || !Array.isArray(calendar.closures)) return false;
+  if (day < calendar.start || day > calendar.end || !Array.isArray(calendar.closures)) return null;
   if (local.toISOString().slice(11, 16) < '15:00') day = new Date(Date.parse(day + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
   for (let i = 0; i < 30; i++) {
-    if (day < calendar.start) return false;
+    if (day < calendar.start) return null;
     const weekday = new Date(day + 'T12:00:00Z').getUTCDay();
     if (weekday !== 0 && weekday !== 6 && !calendar.closures.some(range => day >= range[0] && day <= range[1])) {
-      return snapshot.score_date === day;
+      return day;
     }
     day = new Date(Date.parse(day + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
   }
-  return false;
+  return null;
+}
+
+function closeScoreIsCurrent(snapshot, now, calendarCheck) {
+  return !!snapshot && snapshot.score_date === closeExpectedDate(snapshot.trading_calendar, now, calendarCheck);
+}
+
+// 仅紧邻上一交易日且来源核验成功时，将收盘后的等待说明为例行等待。
+function closeScoreAvailability(state, now, calendarCheck) {
+  const snapshot = state.snapshot;
+  if (!snapshot) return { kind: 'unavailable', message: state.error || '收盘评分尚未完成加载或发布' };
+  if (state.sourceFailure) return { kind: 'source_error', message: '收盘评分来源核验失败，更新延迟，当前仅为历史结果：' + state.error };
+  const expected = closeExpectedDate(snapshot.trading_calendar, now, calendarCheck);
+  if (!expected) return { kind: 'calendar_error', message: '评分交易日历无法核验，当前仅为历史结果' };
+  if (expected === snapshot.score_date && state.status === 'ok') return { kind: 'current', message: '最近合格收盘评分已核验' };
+  const local = new Date(now + 28800000), day = local.toISOString().slice(0, 10);
+  const previous = closeExpectedDate(snapshot.trading_calendar, Date.parse(day + 'T14:59:00+08:00'), calendarCheck);
+  if (expected === day && snapshot.score_date === previous) {
+    const beforeStart = local.toISOString().slice(11, 16) < '17:23';
+    return { kind: beforeStart ? 'waiting' : 'pending', message: beforeStart
+      ? '等待 ' + expected + ' 收盘评分（首轮计划北京时间17:23启动）'
+      : expected + ' 收盘评分尚未发布；首轮计划北京时间17:23启动，完成时间以实际发布为准' };
+  }
+  return { kind: 'delayed', message: '公开收盘评分更新延迟，当前仅为历史结果；应有评分日期：' + expected };
 }
 
 function validateCloseBrowserPayload(payload, now) {
@@ -449,7 +471,7 @@ function closePublicChanges(changed, previous, entries, snapshot, current, clock
 
 function createCloseBrowser(options) {
   const state = { snapshot: null, index: [], entries: {}, drafts: {}, query: '', action: '', page: 1, pageSize: 100,
-    visible: [], status: 'waiting', error: '', lastAttempt: 0, loading: false, attempted: false };
+    visible: [], status: 'waiting', error: '', sourceFailure: false, lastAttempt: 0, loading: false, attempted: false };
   const request = options.fetch;
   const now = options.now || (() => Date.now());
   const pending = new Map(), parts = new Map();
@@ -475,6 +497,7 @@ function createCloseBrowser(options) {
     state.snapshot = payload; state.index = sortCloseIndex(payload.index);
     state.status = payload.status === 'delayed' || !closeScoreIsCurrent(payload, now(), options.calendarCheck) ? 'delayed' : 'ok';
     state.error = Array.isArray(payload.errors) ? payload.errors.join('；') : '';
+    state.sourceFailure = payload.source_failure === true || !!state.error && state.error !== '最新收盘评分尚未完成或超出已核验日历；当前显示历史收盘日期';
     if (setVisible) state.visible = viewCodes();
     notify(); return true;
   }
@@ -564,7 +587,11 @@ function createCloseBrowser(options) {
       try { const latest = await staticPayload(codes, true);
         if (latest.score_date > manifest.score_date) return latest;
         if (latest.score_date === manifest.score_date && closeSnapshotIdentity(latest) !== closeSnapshotIdentity(manifest)) throw new Error('同日收盘源冲突');
-      } catch { /* 新源失败时保留已完整核验的历史结果及其日期。 */ }
+      } catch (error) {
+        // 历史分片仍可展示，但规范源失败必须保留，不能冒充例行等待。
+        accepted.source_failure = true;
+        accepted.errors = ['收盘评分规范源核验失败：' + String(error.message || error)];
+      }
     }
     return accepted;
   }
@@ -585,7 +612,7 @@ function createCloseBrowser(options) {
       return accept(payload, !codes);
     } catch (error) {
       if (codes || generation === viewRequest) {
-        state.error = String(error.message || error); state.status = state.snapshot ? 'delayed' : 'unavailable'; notify();
+        state.sourceFailure = true; state.error = String(error.message || error); state.status = state.snapshot ? 'delayed' : 'unavailable'; notify();
       }
       return false;
     } finally { state.loading = false; }
@@ -608,10 +635,91 @@ function createCloseBrowser(options) {
     state.drafts[code] = { code, name: row.getAttribute('data-name') || '', checked: checkbox.checked, price: price.value, shares: shares.value };
   }
   return { state, accept, load, ensure, matching, viewCodes, remember,
+    availability: () => closeScoreAvailability(state, now(), options.calendarCheck),
     isCurrent: () => !!state.snapshot && state.status === 'ok' && closeScoreIsCurrent(state.snapshot, now(), options.calendarCheck),
     selected: () => Object.values(state.drafts).filter(item => item.checked),
     setView(query, action, page) { state.query = String(query || '').trim().slice(0, 80); state.action = String(action || ''); state.page = Math.max(1, Math.floor(page || 1)); return load(); },
     refresh(codes) { return load().then(async accepted => { if (accepted) return ensure(codes || []); return false; }); } };
+}
+
+// 两页共用发布值与门槛；只展示，不重新加权或按舍入数字重判。
+function closeSelectionEvidenceHTML(entry, snapshot) {
+  if (!entry) return '<p>收盘指标与条件明细待加载</p>';
+  const number = value => typeof value === 'number' && Number.isFinite(value) ? String(value) : '未提供';
+  const checks = Array.isArray(entry.buy_checks) ? entry.buy_checks : [];
+  const checkHTML = check => '<li data-selection-check="' + closeEscape(check.key) + '">' + closeEscape(check.label)
+    + '：' + (!check.known ? '待核验' : check.hit ? '通过' : '未通过') + '；原值 ' + closeEscape(number(check.value))
+    + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
+  const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
+  return '<p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>'
+    + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；独立宏观来源版本未提供）：</p><ul>'
+    + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
+    + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')
+    + '</ul><p>共用财务指标（参与质量评分，并检查买入底线，不再加一次分）：</p><ul>'
+    + ['debt_equity','capex_to_profit'].map(key => '<li>' + key + '：原值 ' + closeEscape(number(metrics[key] && metrics[key].value))
+      + '；状态 ' + closeEscape(metrics[key] && metrics[key].status || 'missing') + '</li>').join('') + '</ul>';
+}
+
+function updateCloseSelectionEvidence(doc, controller) {
+  for (const row of Array.from(doc.querySelectorAll('tr[data-close-pick]'))) {
+    const cell = row.querySelector('[data-pick-buy-checks]'); if (!cell) continue;
+    const entry = controller.state.entries[row.getAttribute('data-pick')];
+    const html = closeSelectionEvidenceHTML(entry, controller.state.snapshot);
+    let details = cell.querySelector('[data-unified-selection-evidence]');
+    if (!details) { details = doc.createElement('details'); details.setAttribute('data-unified-selection-evidence',''); cell.appendChild(details); }
+    if (details.__selectionHTML !== html) { details.innerHTML = '<summary>统一评分与全部门槛依据</summary>' + html; details.__selectionHTML = html; }
+  }
+}
+
+function createCloseReportView(doc, controller, options = {}) {
+  let host = null, body = null, ensuring = false, ensured = '';
+  const history = doc.getElementById('sec-scores');
+  if (!history || !options.isReportPage) return { render() {}, visibleCodes: () => [] };
+  // 必须在接纳新CLOSE改写SITE之前捕获原批次，旧报告永不追写新日期。
+  const historicalDate = history.getAttribute('data-score-as-of') || options.historyDate || '未提供';
+  const historicalBuilt = history.getAttribute('data-score-built-at') || options.historyBuilt || '未提供';
+  const archive = doc.createElement('details'), summary = doc.createElement('summary');
+  archive.setAttribute('data-selection-history',''); summary.textContent = '报告生成时评分（历史快照） · ' + historicalDate + ' · 生成 ' + historicalBuilt;
+  history.parentNode.insertBefore(archive, history); archive.appendChild(summary); archive.appendChild(history);
+  const oldHeading = history.querySelector('h2'); if (oldHeading) oldHeading.textContent = '报告生成时企业评分（历史快照）';
+  host = doc.createElement('section'); host.id = '__close-report'; host.className = 'card'; archive.parentNode.insertBefore(host, archive);
+  host.innerHTML = '<h2>当前统一选股结果（前50名）</h2><p id="__close-report-state"></p>'
+    + '<p class="small">与勾选选股共用同一收盘评分及默认顺序。宏观负责择时门槛，企业分不再叠加宏观分；指标共用，风险底线保留。历史回测与下载仍保留原始日期。</p>'
+    + '<div class="scroll"><table><thead><tr><th>代码</th><th>名称</th><th>收盘建议</th><th>总分</th><th>收盘价</th><th>收盘PE</th><th>收盘PB</th><th>收盘股息率%</th><th>估值分</th><th>质量分</th><th>分红分</th><th>行业政策分</th><th>统一条件与依据</th></tr></thead><tbody id="__close-report-rows"></tbody></table></div>';
+  body = doc.getElementById('__close-report-rows');
+  function visibleCodes() { return controller.state.index.slice(0,50).map(item => item.code); }
+  function render() {
+    const state = controller.state, snapshot = state.snapshot, availability = controller.availability();
+    doc.getElementById('__close-report-state').textContent = snapshot ? '收盘评分日 ' + snapshot.score_date + ' · 生成 ' + snapshot.built_at
+      + ' · 已评分 ' + snapshot.universe.scored + '只 · 数据批次 ' + snapshot.score_date + '/' + snapshot.built_at
+      + ' · 模型版本 ' + (snapshot.model_version || '生产者未提供') + (controller.isCurrent() ? ' · 最近合格收盘' : ' · 历史参考：' + availability.message)
+      : '当前统一评分尚未可用：' + (state.error || availability.message || '等待合格收盘发布');
+    const html = state.index.slice(0,50).map(item => {
+      const entry = state.entries[item.code], number = x => typeof x === 'number' ? x.toFixed(2) : '—';
+      return '<tr data-report-code="' + closeEscape(item.code) + '"><td>' + closeEscape(item.code) + '</td><td>' + closeEscape(item.name) + '</td><td>' + closeEscape(item.action) + '</td>'
+        + '<td data-selection-total="' + closeEscape(item.code) + '">' + number(item.total) + '</td>'
+        + ['price','pe','pb','dy'].map(key => '<td data-selection-field="' + key + '">' + (entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : '—') + '</td>').join('')
+        + ['valuation','quality','dividend','policy'].map(key => '<td>' + number(entry && entry[key]) + '</td>').join('')
+        + '<td style="white-space:normal;min-width:320px"><details><summary>统一评分与全部门槛依据</summary>' + closeSelectionEvidenceHTML(entry,snapshot) + '</details></td></tr>';
+    }).join('');
+    if (body.__selectionHTML !== html) {
+      // 异步明细补齐或批次刷新时，按股票保留用户展开的依据。
+      const expanded = new Set(Array.from(body.querySelectorAll('tr[data-report-code]'))
+        .filter(row => row.querySelector('details')?.hasAttribute('open')).map(row => row.getAttribute('data-report-code')));
+      body.innerHTML = html; body.__selectionHTML = html;
+      Array.from(body.querySelectorAll('tr[data-report-code]')).forEach(row => {
+        if (expanded.has(row.getAttribute('data-report-code'))) row.querySelector('details').setAttribute('open', '');
+      });
+    }
+    const missing = visibleCodes().filter(code => !state.entries[code]);
+    const identity = snapshot && snapshot.score_date + '/' + snapshot.built_at + '/' + missing.join(',');
+    if (missing.length && !ensuring && ensured !== identity) {
+      ensuring = true; ensured = identity;
+      Promise.resolve(controller.ensure(missing)).finally(() => { ensuring = false; render(); });
+    }
+  }
+  return { render, visibleCodes };
 }
 
 function createCloseSelectionView(doc, controller, options) {
@@ -636,12 +744,14 @@ function createCloseSelectionView(doc, controller, options) {
       if (changed) controller.remember(row);
       const card = row.closest('.card'); if (card) { card.hidden = true; card.setAttribute('data-close-replaced', ''); }
     });
+    // 选股页充分利用大屏宽度；窄屏仍在表格滚动容器内横向查看。
+    if (options.isPickPage) main.setAttribute('data-close-pick-wide', '');
     host = doc.createElement('section'); host.id = '__close-selection'; host.className = 'card';
-    host.innerHTML = '<h3>全 A 股收盘选股</h3><p class="small" id="__close-coverage"></p>'
+    host.innerHTML = '<style>main[data-close-pick-wide]{max-width:none}#__close-selection table{min-width:1680px}#__close-selection .close-total{min-width:240px;width:260px;white-space:normal}#__close-selection [data-quality-evidence]{font-size:12px;font-weight:400;line-height:1.5;white-space:normal;overflow-wrap:break-word}</style><h3>全 A 股收盘选股</h3><p class="small" id="__close-coverage"></p>'
       + '<p class="muted small">评分、买入条件和财务指标固定在标明的收盘日；适用行业须同时满足原买入条件、债务股权比率&lt;0.8和五年资本开支比例&lt;25%。行业豁免单列，不表示数值达标。盘中现价只用于行情和个人成本检查。</p>'
       + '<form id="__close-filter"><label>搜索股票（中文名称或代码） <input id="__close-query" type="search" maxlength="80" autocomplete="off"></label> '
       + '<label>收盘建议 <select id="__close-action"><option value="">全部</option><option>建仓</option><option>接近建仓</option><option>观望</option><option>回避</option><option>候选</option></select></label> <button type="submit" class="b">搜索</button></form>'
-      + '<p id="__close-page-state" class="small" role="status"></p><div class="scroll"><table><thead><tr><th>选</th><th>代码</th><th>名称</th><th>收盘建议</th><th>收盘总分</th><th>收盘价</th><th>收盘 PE</th><th>收盘 PB</th><th>收盘股息率%</th>'
+      + '<p id="__close-page-state" class="small" role="status"></p><div class="scroll"><table><thead><tr><th>选</th><th>代码</th><th>名称</th><th>收盘建议</th><th class="close-total">收盘总分</th><th>收盘价</th><th>收盘 PE</th><th>收盘 PB</th><th>收盘股息率%</th>'
       + '<th data-pick-financial-header="debt_equity">债务股权比率（优良&lt;0.8）</th><th data-pick-financial-header="capex_to_profit">五年资本开支÷净利润（达标&lt;25%）</th><th data-pick-buy-checks>收盘买入条件</th><th>买入价</th><th>股数</th></tr></thead><tbody id="__close-rows"></tbody></table></div>'
       + '<p><button id="__close-prev" type="button" class="b b2">上一页</button> <button id="__close-next" type="button" class="b b2">下一页</button> <span id="__close-selected" class="small"></span></p>';
     const firstCard = original[0] && original[0].closest('.card');
@@ -671,7 +781,7 @@ function createCloseSelectionView(doc, controller, options) {
     doc.getElementById('__close-coverage').textContent = snapshot ? '最近合格收盘评分：' + snapshot.score_date + ' · 生成 ' + snapshot.built_at
       + ' · 市场 ' + universe.market_total + '只，粗筛通过 ' + universe.eligible_total + '只，尝试 ' + universe.attempted + '只，已评分 ' + universe.scored + '只，失败 ' + universe.failed + '只，粗筛排除 ' + universe.excluded + '只'
       + (snapshot.financial_coverage ? ' · 质量子项齐备 ' + snapshot.financial_coverage.quality.full + '只、部分可用 ' + snapshot.financial_coverage.quality.partial + '只（含行业豁免）；评分成功不等于完整财务核验' : ' · 财务覆盖统计待核验')
-      + (state.status === 'delayed' ? ' · 更新延迟，保留历史收盘结果' : '') : '尚无合格收盘评分，等待收盘数据发布。';
+      + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : '尚无合格收盘评分，等待收盘数据发布。';
     const matches = controller.matching(), codes = controller.viewCodes();
     const nextSignature = (snapshot && snapshot.built_at || '') + '|' + codes.join(',');
     if (signature !== nextSignature) {
@@ -705,14 +815,16 @@ function createCloseSelectionView(doc, controller, options) {
       const actionPill = doc.createElement('span');
       actionPill.className = 'pill ' + ({'建仓':'great','接近建仓':'mid','观望':'weak','回避':'bad','候选':'mid','待核验':'mid'}[item.action] || 'mid');
       actionPill.textContent = item.action; cells[3].appendChild(actionPill);
-      cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700');
+      cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700;min-width:240px;width:260px;white-space:normal');
       [['total',4],['price',5],['pe',6],['pb',7],['dy',8]].forEach(([key, column]) => { cells[column].textContent = entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : key === 'total' && typeof item.total === 'number' ? item.total.toFixed(2) : '—'; });
       cells[4].title = '固定收盘评分 · ' + (snapshot && snapshot.score_date || '未知日期');
       const checks = entry && entry.buy_checks || [];
-      cells[11].textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
+      let checkSummary = cells[11].querySelector('[data-selection-check-summary]');
+      if (!checkSummary) { checkSummary = doc.createElement('span'); checkSummary.setAttribute('data-selection-check-summary', ''); cells[11].insertBefore(checkSummary, cells[11].firstChild); }
+      checkSummary.textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
       row.className = row.querySelector('input[type=checkbox]').checked ? 'picked' : '';
     });
-    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.error ? ' · ' + state.error : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
+    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
     doc.getElementById('__close-prev').disabled = state.page <= 1;
     doc.getElementById('__close-next').disabled = state.page * state.pageSize >= matches.length;
     // 只缓存少量离屏行；表单草稿独立按代码保存，避免浏览全市场后累积十万级DOM节点。
@@ -1615,9 +1727,13 @@ function evaluateHoldingPolicy(input) {
   const {code,quote,calendar,fees}=input, now=input.now==null?Date.now():input.now;
   const day=Number.isFinite(now)?new Date(now+28800000).toISOString().slice(0,10):'';
   const missing=[],warnings=[];
+  // 缺省仅兼容纯函数旧调用；真实页面必须明确私人资料读取状态。
+  const readState=input.plan_read_state===undefined?'ready':input.plan_read_state;
+  const readReady=readState==='ready';
+  if(!readReady)missing.push(readState==='loading'?'个人计划正在读取，尚未核验':'个人计划读取失败或状态未核验');
   const position={shares:null,cost:null,buy_fee:null,tradable_shares:null};
   const proposal={side:'none',desired_shares:null,shares:null,remaining_shares:null,amount:null,fee:null,cash_delta:null,cash_after:null,nav_after:null,weight_after:null,cost_allocated:null,net_pnl:null,post_cost:null,liquidation_pnl:null};
-  const result={code,action:'待复核',status:'pending',rules:[],price:null,quote_at:quote?.quote_ts||null,position,stops:{capital5:null,position10:null},proposal,missing,warnings,review_matches:false,proposal_key:''};
+  const result={code,action:'待复核',status:'pending',rules:[],historical_risks:[],price:null,quote_at:quote?.quote_ts||null,position,stops:{capital5:null,position10:null},proposal,missing,warnings,review_matches:false,proposal_key:''};
   const lots=Array.isArray(input.lots)?input.lots.filter(r=>String(r['代码'])===code):[];
   let q=0,cost=0,buyFee=0,eligible=0,validLots=lots.length>0,quantityKnown=lots.length>0,datesKnown=!!calendar&&day>=calendar.start&&day<=calendar.end;
   const feeValid=fees && typeof fees.buy==='function' && typeof fees.sell==='function' && typeof fees.key==='string' && fees.key.length>0;
@@ -1649,10 +1765,11 @@ function evaluateHoldingPolicy(input) {
   const minute=Number.isFinite(now)?new Date(now+28800000).toISOString().slice(11,16):'';
   if(fresh&&(!HPopen(day,calendar)||!(minute>='09:30'&&minute<'11:30'||minute>='13:00'&&minute<'15:00')))warnings.push('当前非连续交易时段，最近报价和股数仅作计划参考，不代表即时可成交');
   const rawPlan=input.plan, plan=validHoldingPlan(rawPlan,now)&&rawPlan.code===code?rawPlan:null;
-  if(rawPlan&&!plan)missing.push('个人计划格式无效，需重新核对');
+  if(rawPlan!=null&&!plan)missing.push('个人计划格式无效，需重新核对');
   const key=holdingPositionKey(lots);
   const review=!!plan&&quantityKnown&&!!plan.reviewed_at&&plan.position_key===key&&plan.fees_key===fees?.key&&plan.reviewed_shares===q;
   result.review_matches=review;
+  if(plan?.reviewed_at&&!review)result.historical_risks=HP_CHECKS.flatMap((field,i)=>plan.checks[field]===true?[{id:i+2,reviewed_at:plan.reviewed_at}]:[]);
   if(!review)missing.push('持仓或费率尚未确认，或已变化；请更新已实现盈亏并重新复核');
   const sellNet=priceCents=>{
     if(!validLots)return null;const gross=priceCents*q;if(!Number.isSafeInteger(gross)||gross>HP_LIMIT*100)return null;
@@ -1692,7 +1809,11 @@ function evaluateHoldingPolicy(input) {
   if(rules[6].known&&result.stops.position10===null)rules[6].reason+='；有效价格范围内没有单一触发价';
   const exits=rules.filter(r=>[1,2,3,7].includes(r.id)&&r.hit===true),reduces=rules.filter(r=>[4,5,6].includes(r.id)&&r.hit===true);
   const complete=rules.every(r=>r.known),star=code.startsWith('688');
-  if(exits.length)result.action='退出';else if(reduces.length)result.action='减仓';else if(complete&&fresh)result.action='持有';
+  if(exits.length)result.action='退出';
+  else if(reduces.length)result.action='减仓';
+  else if(result.historical_risks.length)result.action='历史风险待确认';
+  else if(complete&&fresh&&readReady)result.action='持有';
+  else if(readReady&&(rawPlan==null||plan)&&validLots&&quantityKnown&&fresh&&rules[6].known&&rules[6].hit===false)result.action='持有观察';
   result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
   if(!quantityKnown){result.status='pending';return result;}
   if(result.action==='退出'||result.action==='减仓'){
@@ -1719,9 +1840,9 @@ function evaluateHoldingPolicy(input) {
         if(validLots){const allocated=Math.round(cost*count/q);Object.assign(proposal,{cost_allocated:allocated/100,net_pnl:(gross-fee-allocated)/100,post_cost:(cost-allocated)/100});}
       }
     }else Object.assign(proposal,{amount:0,fee:0,cash_delta:0,cost_allocated:validLots?0:null,net_pnl:null,post_cost:validLots?cost/100:null});
-  }else if(result.action==='持有'){
+  }else if(result.action==='持有'||result.action==='持有观察'){
     proposal.desired_shares=0;proposal.shares=0;proposal.remaining_shares=q;proposal.post_cost=cost/100;proposal.fee=0;proposal.cash_delta=0;
-    if(plan.allow_add){
+    if(result.action==='持有'&&complete&&readReady&&review&&plan?.allow_add){
       const account=validHoldingAccount(input.account,now)?input.account:null;
       if(plan.add_budget===null||account?.cash===null||!account){missing.push('允许加仓但尚缺本次预算或当前可用现金');}
       else{
@@ -1746,7 +1867,7 @@ function evaluateHoldingPolicy(input) {
     if(account.nav+0.005<q*result.price){missing.push('账户资产基准小于当前持仓市值，请更新');}
     else{const nav=HPcent(account.nav-proposal.fee);if(nav!==null&&nav>0&&proposal.remaining_shares!==null){proposal.nav_after=nav/100;proposal.weight_after=proposal.remaining_shares*result.price/(nav/100);}}
   }else missing.push('操作后仓位需当前账户资产基准');
-  result.status=result.action==='待复核'?'pending':missing.length||warnings.length?'partial':'ok';
+  result.status=['待复核','历史风险待确认'].includes(result.action)?'pending':result.action==='持有观察'||missing.length||warnings.length?'partial':'ok';
   result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
   return result;
 }
@@ -1801,7 +1922,7 @@ function createHoldingPolicy(doc,options) {
   if(main&&/(?:^|\/)my\.html$/.test(options.path||'')){
     host=hpBrowserNode(doc,null,'section','__holding-policy');host.className='card';main.insertBefore(host,main.firstChild);
     hpBrowserNode(doc,host,'h2','','持仓操作计划');
-    hpBrowserNode(doc,host,'p','','你确认主观条件，系统按七条止损计算。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
+    hpBrowserNode(doc,host,'p','','系统自动核验可计算的价格风险并给出主动作；未填写的资金及主观条件仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
     const account=hpBrowserNode(doc,host,'fieldset','');account.style.display='grid';account.style.gap='12px';hpBrowserNode(doc,account,'legend','','账户资料（按填写基准估算仓位）');
     input(account,'nav','当前账户总资产（元）');input(account,'cash','可用现金（元）');
     nodes.accountSave=button(account,'__holding-account-save','保存账户资料',()=>saveAccount());
@@ -1852,7 +1973,8 @@ function createHoldingPolicy(doc,options) {
   }
   function evaluate(code,quote){
     reset();const q=quote||(options.getQuotes?.()||{})[code]||null;
-    return evaluateHoldingPolicy({code,lots:lots(code),plan:state.plans[code]?.plan||null,account:state.account.settings,
+    const readState=state.loaded&&!state.uncertain?'ready':state.error||state.uncertain?'error':'loading';
+    return evaluateHoldingPolicy({code,lots:lots(code),plan:state.plans[code]?.plan||null,account:state.account.settings,plan_read_state:readState,
       quote:q,now:now(),calendar:options.calendar,quote_fresh:!!q&&!!options.quoteFresh?.(q,now()),
       fees:{buy:options.buyFees,sell:options.sellFees,key:feeKey()}});
   }
@@ -1873,8 +1995,12 @@ function createHoldingPolicy(doc,options) {
     if(!state.code){nodes.action.textContent='请先录入持仓';nodes.rules.textContent='';nodes.result.textContent='';nodes.details.textContent='';return;}
     const r=evaluate(state.code),p=r.proposal||{},fmt=x=>Number.isFinite(x)?'¥'+x.toFixed(2):'待补录',qty=x=>Number.isSafeInteger(x)?x+' 股':'待核验';
     nodes.action.textContent=state.code+' · '+r.action;
-    nodes.rules.textContent='';for(const rule of r.rules||[])hpBrowserNode(doc,nodes.rules,'p','',rule.id+' · '+rule.condition+'：'+(!rule.known?'待确认':rule.hit?'已触发':'未触发')+'；'+(rule.reason||''));
-    nodes.result.textContent='参考操作价 '+fmt(r.price)+'；计划 '+qty(p.desired_shares)+'；当前可操作 '+qty(p.shares)+'；操作后 '+qty(p.remaining_shares)+'；仓位 '+(Number.isFinite(p.weight_after)?(p.weight_after*100).toFixed(2)+'%（按填写资产估算）':'待填写账户总资产');
+    nodes.rules.textContent='';
+    if(r.action==='持有观察')hpBrowserNode(doc,nodes.rules,'p','','条件性观察：价格止损已核验未触发；下列未确认项仍未覆盖，不能据此自动加仓。');
+    for(const risk of r.historical_risks||[])hpBrowserNode(doc,nodes.rules,'p','','历史人工记录第'+risk.id+'条（'+risk.reviewed_at+'）；持仓或费率变化后待重新确认，不作为当前触发或重复减半依据。');
+    for(const rule of r.rules||[])hpBrowserNode(doc,nodes.rules,'p','',rule.id+' · '+rule.condition+'：'+(!rule.known?'待确认':rule.hit?'已触发':'未触发')+'；'+(rule.reason||''));
+    const noPlan=['待复核','历史风险待确认'].includes(r.action);
+    nodes.result.textContent='参考操作价 '+fmt(r.price)+'；'+(noPlan?'未生成操作计划；当前持股 '+qty(r.position?.shares):p.side==='none'?'本次无交易（0 股）；持股 '+qty(p.remaining_shares):'计划 '+qty(p.desired_shares)+'；当前可操作 '+qty(p.shares)+'；操作后 '+qty(p.remaining_shares))+'；仓位 '+(Number.isFinite(p.weight_after)?(p.weight_after*100).toFixed(2)+'%（按填写资产估算）':'待填写账户总资产');
     nodes.details.textContent='行情源时间 '+(r.quote_at||'未知')+'；5%累计亏损参考价 '+fmt(r.stops?.capital5)+'；10%净亏参考价 '+fmt(r.stops?.position10)+'；本次金额 '+fmt(p.amount)+'；费用 '+fmt(p.fee)+(p.side==='sell'?'；预计到账 ':'；预计现金变化 ')+fmt(p.cash_delta)+'；本次卖出净盈亏 '+(p.side==='sell'?fmt(p.net_pnl):'不涉及卖出，未实现盈利')+'；操作后现金 '+fmt(p.cash_after)+'；操作后持仓含费成本 '+fmt(p.post_cost)+'；按现价全部退出的情景净盈亏 '+fmt(p.liquidation_pnl)+'。'+[...(r.missing||[]),...(r.warnings||[])].join('；');
   }
   function select(code){
@@ -1977,6 +2103,8 @@ function createHoldingPolicy(doc,options) {
 
   // 公共评分只读取不可变收盘结果；实时价格永远不重算这些分数。
   var CLOSE_VIEW = null;
+  var CLOSE_REPORT = null;
+  var REPORT_ORIGINAL = {as_of:SITE.as_of,built_at:SITE.built_at};
   var CLOSE = createCloseBrowser({ cloud: false,
     fetch: typeof fetch === 'function' ? function (url, init) { return fetch(url, init); } : null,
     now: function () { return Date.now(); }, calendarCheck: validCalendar, onChange: applyCloseState });
@@ -2011,7 +2139,13 @@ function createHoldingPolicy(doc,options) {
       renderStaticFinancialAlerts();
     }
   }
+  function renderCloseReport() {
+    if (!HAS_DOM || !document.createElement || !document.querySelectorAll) return;
+    if (!CLOSE_REPORT) CLOSE_REPORT = createCloseReportView(document,CLOSE,{isReportPage:/(?:^|\/)report(?:\.html)?\/?$/.test(W.location && W.location.pathname || ''),historyDate:REPORT_ORIGINAL.as_of,historyBuilt:REPORT_ORIGINAL.built_at});
+    CLOSE_REPORT.render();
+  }
   function renderCloseSelection() {
+    renderCloseReport();
     if (!HAS_DOM || !document.createElement || !document.querySelectorAll) { return; }
     if (!CLOSE_VIEW) {
       var path = W.location && W.location.pathname || '';
@@ -2080,7 +2214,7 @@ function createHoldingPolicy(doc,options) {
   function holdingPolicyEvaluation(code, quote, now) {
     if (HOLDING_POLICY) { return HOLDING_POLICY.evaluate(code, quote); }
     var q = quote || QUOTES[code];
-    return evaluateHoldingPolicy({ code: code, lots: LEDGER, plan: null, account: null,
+    return evaluateHoldingPolicy({ code: code, lots: LEDGER, plan: null, account: null, plan_read_state: 'loading',
       quote: q, now: now == null ? Date.now() : now, calendar: MARKET_CALENDAR,
       quote_fresh: quoteFresh(q, now == null ? Date.now() : now),
       fees: { buy: buyFees, sell: sellFees, key: holdingFeeKey(FEES) } });
@@ -2094,17 +2228,25 @@ function createHoldingPolicy(doc,options) {
     var mv = price !== null && quantity !== null ? price * quantity : null;
     var pnl = mv !== null && base !== null ? mv - base : null;
     var hits = d.rules.filter(function (r) { return r.hit === true; });
-    var note = '七条止损 · 主观状态由本人确认；行情 ' + (d.quote_at || '待报价')
+    var checked = d.rules.filter(function (r) { return r.known; });
+    var uncovered = d.rules.filter(function (r) { return !r.known; });
+    var history = d.historical_risks || [];
+    var coverage = '已核验 ' + checked.length + '/7 条'
+      + (checked.length ? '：' + checked.map(function (r) { return '第' + r.id + '条' + (r.hit ? '已触发' : '未触发'); }).join('、') : '')
+      + (uncovered.length ? '；未覆盖：' + uncovered.map(function (r) { return '第' + r.id + '条'; }).join('、') : '');
+    var note = '七条止损 · ' + coverage + '；行情 ' + (d.quote_at || '待报价')
+      + (d.action === '持有观察' ? '；本次无交易，仅按已核验条件观察，不代表七条全部安全' : '')
       + (hits.length ? '；' + hits.map(function (r) { return '第' + r.id + '条：' + r.condition; }).join('；') : '')
-      + (d.missing.length ? '；待补：' + d.missing.join('；') : '')
+      + (history.length ? '；历史人工条件记录：' + history.map(function (r) { return '第' + r.id + '条（' + r.reviewed_at + '）'; }).join('、') + '；持仓或费率变化后须重新确认，不作为当前触发或重复减半依据' : '')
+      + (d.missing.length ? '；待核验：' + d.missing.join('；') : '')
       + (d.warnings.length ? '；' + d.warnings.join('；') : '');
     return { code: code, name: first['名称'] || (ENTRIES[code] && ENTRIES[code].name) || '',
       buyDate: first['买入日期'] || '', buyPrice: base !== null && quantity > 0 ? base / quantity : null,
       shares: quantity, costAmount: base, buyFee: p.buy_fee, costWithFees: cost, price: price, mv: mv,
       pnl: pnl, pnl_pct: pnl !== null && base > 0 ? pnl / base * 100 : null,
-      action: d.action, decision_pending: d.action === '待复核', decision_note: note,
+      action: d.action, decision_pending: /^(待复核|历史风险待确认)$/.test(d.action), decision_note: note, coverage_note: coverage,
       triggers: hits.map(function (r) { return '第' + r.id + '条 ' + r.condition; }).join('；'),
-      level: /^(退出|减仓)$/.test(d.action) ? 'act' : d.action === '待复核' ? 'na' : d.action === '加仓' ? 'watch' : 'ok',
+      level: /^(退出|减仓)$/.test(d.action) ? 'act' : /^(待复核|历史风险待确认)$/.test(d.action) ? 'na' : /^(加仓|持有观察)$/.test(d.action) ? 'watch' : 'ok',
       alert: note, sellPct: op.side === 'sell' && op.shares !== null && quantity > 0 ? op.shares / quantity * 100 : 0,
       sellShares: op.side === 'sell' ? op.shares : 0, buyShares: op.side === 'buy' ? op.shares : 0,
       sellAmount: op.side === 'sell' ? op.amount : null, sellFee: op.side === 'sell' ? op.fee : null,
@@ -2638,6 +2780,7 @@ function createHoldingPolicy(doc,options) {
       }
     }
     if (CLOSE_VIEW) { CLOSE_VIEW.visibleCodes().forEach(push); }
+    if (CLOSE_REPORT) { CLOSE_REPORT.visibleCodes().forEach(push); }
     var selected = HAS_DOM && document.getElementById('__financialcode');
     if (selected && selected.value) { push(selected.value); }
     return codes;
@@ -2771,7 +2914,7 @@ function createHoldingPolicy(doc,options) {
   };
 
   /* ------------------------------------------- 我的持仓：台账 + 实时盈亏 */
-  var TONE = { '退出': 'bad', '待复核': 'mid', '清仓': 'bad', '减仓': 'weak', '持有': 'good', '加仓': 'great',
+  var TONE = { '持有观察': 'mid', '历史风险待确认': 'mid', '退出': 'bad', '待复核': 'mid', '清仓': 'bad', '减仓': 'weak', '持有': 'good', '加仓': 'great',
     '一切照旧': 'good', '无法评估': 'mid' };
   var LEDGER_COLS = ['代码', '名称', '买入日期', '买入价', '股数', '备注'];
 
@@ -2853,9 +2996,9 @@ function createHoldingPolicy(doc,options) {
         + '</p><p>累计5%亏损触发参考 ' + (d.stops.capital5 === null ? '待填资金与已实现盈亏' : '¥' + dash(d.stops.capital5,2)) + '</p></td>'
         + '<td style="white-space:normal;min-width:260px;max-width:340px">' + holdingPriceReferenceHTML(r.code) + '</td>'
         + '<td><span class="pill ' + (TONE[r.action] || 'mid') + '">' + esc(r.action) + '</span>'
-        + '<details><summary>规则与待补资料</summary><p class="small" style="min-width:220px;max-width:320px;white-space:normal" data-q="' + esc(r.code) + '.decision_note" data-kind="text">' + esc(r.decision_note) + '</p></details></td>'
-        + '<td>' + (op.desired_shares === null ? '待补录' : op.desired_shares + ' 股') + '</td>'
-        + '<td>' + (op.shares === null ? '待核验' : op.shares + ' 股') + '</td>'
+        + '<p class="small" style="white-space:normal;min-width:220px;max-width:320px">' + esc(r.coverage_note) + (r.action === '持有观察' ? '；本次无交易' : r.action === '历史风险待确认' ? '；旧人工记录需重新确认，未生成操作计划' : '') + '</p><details><summary>规则与待补资料</summary><p class="small" style="min-width:220px;max-width:320px;white-space:normal" data-q="' + esc(r.code) + '.decision_note" data-kind="text">' + esc(r.decision_note) + '</p></details></td>'
+        + '<td>' + (op.desired_shares === null ? (r.shares === null ? '股数待补录' : '未生成操作计划') : op.desired_shares + ' 股') + '</td>'
+        + '<td>' + (op.shares === null ? '未生成操作计划' : op.shares + ' 股') + '</td>'
         + '<td data-q="' + esc(r.code) + '.afterShares" data-nd="0">' + dash(r.afterShares, 0) + '</td>'
         + '<td data-q="' + esc(r.code) + '.afterWeight" data-nd="2" data-suffix="%">' + (r.afterWeight === null ? '待填资产基准' : dash(r.afterWeight, 2) + '%') + '</td>'
         + '<td data-q="' + esc(r.code) + '.operationAmount" data-nd="2">' + dash(r.operationAmount, 2) + '</td>'
@@ -3643,6 +3786,7 @@ function createHoldingPolicy(doc,options) {
     updatePickFinancialColumns(document, ENTRIES, function (entry) {
       return CLOSE.state.snapshot && closeLoaded(entry) ? (CLOSE.isCurrent() ? 'close' : 'history') : publicScoreFresh(Date.now()) ? 'snapshot' : 'pending';
     });
+    updateCloseSelectionEvidence(document,CLOSE);
   }
 
   function renderFinancials() {
@@ -3723,6 +3867,9 @@ function createHoldingPolicy(doc,options) {
     module.exports.closePublicChanges = closePublicChanges;
     module.exports.createMacroEnvironment = createMacroEnvironment;
     module.exports.createMarketResearch = createMarketResearch;
+    module.exports.createCloseReportView = createCloseReportView;
+    module.exports.closeSelectionEvidenceHTML = closeSelectionEvidenceHTML;
+    module.exports.updateCloseSelectionEvidence = updateCloseSelectionEvidence;
     module.exports.createHoldingPolicy = createHoldingPolicy;
     module.exports.evaluateHoldingPolicy = evaluateHoldingPolicy;
     module.exports.holdingPositionKey = holdingPositionKey;

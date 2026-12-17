@@ -48,7 +48,7 @@ export function createHoldingPolicy(doc,options) {
   if(main&&/(?:^|\/)my\.html$/.test(options.path||'')){
     host=hpBrowserNode(doc,null,'section','__holding-policy');host.className='card';main.insertBefore(host,main.firstChild);
     hpBrowserNode(doc,host,'h2','','持仓操作计划');
-    hpBrowserNode(doc,host,'p','','你确认主观条件，系统按七条止损计算。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
+    hpBrowserNode(doc,host,'p','','系统自动核验可计算的价格风险并给出主动作；未填写的资金及主观条件仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
     const account=hpBrowserNode(doc,host,'fieldset','');account.style.display='grid';account.style.gap='12px';hpBrowserNode(doc,account,'legend','','账户资料（按填写基准估算仓位）');
     input(account,'nav','当前账户总资产（元）');input(account,'cash','可用现金（元）');
     nodes.accountSave=button(account,'__holding-account-save','保存账户资料',()=>saveAccount());
@@ -99,7 +99,8 @@ export function createHoldingPolicy(doc,options) {
   }
   function evaluate(code,quote){
     reset();const q=quote||(options.getQuotes?.()||{})[code]||null;
-    return evaluateHoldingPolicy({code,lots:lots(code),plan:state.plans[code]?.plan||null,account:state.account.settings,
+    const readState=state.loaded&&!state.uncertain?'ready':state.error||state.uncertain?'error':'loading';
+    return evaluateHoldingPolicy({code,lots:lots(code),plan:state.plans[code]?.plan||null,account:state.account.settings,plan_read_state:readState,
       quote:q,now:now(),calendar:options.calendar,quote_fresh:!!q&&!!options.quoteFresh?.(q,now()),
       fees:{buy:options.buyFees,sell:options.sellFees,key:feeKey()}});
   }
@@ -120,8 +121,12 @@ export function createHoldingPolicy(doc,options) {
     if(!state.code){nodes.action.textContent='请先录入持仓';nodes.rules.textContent='';nodes.result.textContent='';nodes.details.textContent='';return;}
     const r=evaluate(state.code),p=r.proposal||{},fmt=x=>Number.isFinite(x)?'¥'+x.toFixed(2):'待补录',qty=x=>Number.isSafeInteger(x)?x+' 股':'待核验';
     nodes.action.textContent=state.code+' · '+r.action;
-    nodes.rules.textContent='';for(const rule of r.rules||[])hpBrowserNode(doc,nodes.rules,'p','',rule.id+' · '+rule.condition+'：'+(!rule.known?'待确认':rule.hit?'已触发':'未触发')+'；'+(rule.reason||''));
-    nodes.result.textContent='参考操作价 '+fmt(r.price)+'；计划 '+qty(p.desired_shares)+'；当前可操作 '+qty(p.shares)+'；操作后 '+qty(p.remaining_shares)+'；仓位 '+(Number.isFinite(p.weight_after)?(p.weight_after*100).toFixed(2)+'%（按填写资产估算）':'待填写账户总资产');
+    nodes.rules.textContent='';
+    if(r.action==='持有观察')hpBrowserNode(doc,nodes.rules,'p','','条件性观察：价格止损已核验未触发；下列未确认项仍未覆盖，不能据此自动加仓。');
+    for(const risk of r.historical_risks||[])hpBrowserNode(doc,nodes.rules,'p','','历史人工记录第'+risk.id+'条（'+risk.reviewed_at+'）；持仓或费率变化后待重新确认，不作为当前触发或重复减半依据。');
+    for(const rule of r.rules||[])hpBrowserNode(doc,nodes.rules,'p','',rule.id+' · '+rule.condition+'：'+(!rule.known?'待确认':rule.hit?'已触发':'未触发')+'；'+(rule.reason||''));
+    const noPlan=['待复核','历史风险待确认'].includes(r.action);
+    nodes.result.textContent='参考操作价 '+fmt(r.price)+'；'+(noPlan?'未生成操作计划；当前持股 '+qty(r.position?.shares):p.side==='none'?'本次无交易（0 股）；持股 '+qty(p.remaining_shares):'计划 '+qty(p.desired_shares)+'；当前可操作 '+qty(p.shares)+'；操作后 '+qty(p.remaining_shares))+'；仓位 '+(Number.isFinite(p.weight_after)?(p.weight_after*100).toFixed(2)+'%（按填写资产估算）':'待填写账户总资产');
     nodes.details.textContent='行情源时间 '+(r.quote_at||'未知')+'；5%累计亏损参考价 '+fmt(r.stops?.capital5)+'；10%净亏参考价 '+fmt(r.stops?.position10)+'；本次金额 '+fmt(p.amount)+'；费用 '+fmt(p.fee)+(p.side==='sell'?'；预计到账 ':'；预计现金变化 ')+fmt(p.cash_delta)+'；本次卖出净盈亏 '+(p.side==='sell'?fmt(p.net_pnl):'不涉及卖出，未实现盈利')+'；操作后现金 '+fmt(p.cash_after)+'；操作后持仓含费成本 '+fmt(p.post_cost)+'；按现价全部退出的情景净盈亏 '+fmt(p.liquidation_pnl)+'。'+[...(r.missing||[]),...(r.warnings||[])].join('；');
   }
   function select(code){

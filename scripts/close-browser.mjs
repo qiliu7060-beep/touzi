@@ -8,22 +8,44 @@ export function sortCloseIndex(index) {
 }
 
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
-export function closeScoreIsCurrent(snapshot, now, calendarCheck) {
-  const calendar = snapshot && snapshot.trading_calendar;
-  if (!snapshot || !calendar || calendarCheck && !calendarCheck(calendar)) return false;
+function closeExpectedDate(calendar, now, calendarCheck) {
+  if (!calendar || calendarCheck && !calendarCheck(calendar)) return null;
   const local = new Date(now + 28800000);
   let day = local.toISOString().slice(0, 10);
-  if (day < calendar.start || day > calendar.end || !Array.isArray(calendar.closures)) return false;
+  if (day < calendar.start || day > calendar.end || !Array.isArray(calendar.closures)) return null;
   if (local.toISOString().slice(11, 16) < '15:00') day = new Date(Date.parse(day + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
   for (let i = 0; i < 30; i++) {
-    if (day < calendar.start) return false;
+    if (day < calendar.start) return null;
     const weekday = new Date(day + 'T12:00:00Z').getUTCDay();
     if (weekday !== 0 && weekday !== 6 && !calendar.closures.some(range => day >= range[0] && day <= range[1])) {
-      return snapshot.score_date === day;
+      return day;
     }
     day = new Date(Date.parse(day + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10);
   }
-  return false;
+  return null;
+}
+
+export function closeScoreIsCurrent(snapshot, now, calendarCheck) {
+  return !!snapshot && snapshot.score_date === closeExpectedDate(snapshot.trading_calendar, now, calendarCheck);
+}
+
+// 仅紧邻上一交易日且来源核验成功时，将收盘后的等待说明为例行等待。
+export function closeScoreAvailability(state, now, calendarCheck) {
+  const snapshot = state.snapshot;
+  if (!snapshot) return { kind: 'unavailable', message: state.error || '收盘评分尚未完成加载或发布' };
+  if (state.sourceFailure) return { kind: 'source_error', message: '收盘评分来源核验失败，更新延迟，当前仅为历史结果：' + state.error };
+  const expected = closeExpectedDate(snapshot.trading_calendar, now, calendarCheck);
+  if (!expected) return { kind: 'calendar_error', message: '评分交易日历无法核验，当前仅为历史结果' };
+  if (expected === snapshot.score_date && state.status === 'ok') return { kind: 'current', message: '最近合格收盘评分已核验' };
+  const local = new Date(now + 28800000), day = local.toISOString().slice(0, 10);
+  const previous = closeExpectedDate(snapshot.trading_calendar, Date.parse(day + 'T14:59:00+08:00'), calendarCheck);
+  if (expected === day && snapshot.score_date === previous) {
+    const beforeStart = local.toISOString().slice(11, 16) < '17:23';
+    return { kind: beforeStart ? 'waiting' : 'pending', message: beforeStart
+      ? '等待 ' + expected + ' 收盘评分（首轮计划北京时间17:23启动）'
+      : expected + ' 收盘评分尚未发布；首轮计划北京时间17:23启动，完成时间以实际发布为准' };
+  }
+  return { kind: 'delayed', message: '公开收盘评分更新延迟，当前仅为历史结果；应有评分日期：' + expected };
 }
 
 export function validateCloseBrowserPayload(payload, now) {
@@ -106,7 +128,7 @@ export function closePublicChanges(changed, previous, entries, snapshot, current
 
 export function createCloseBrowser(options) {
   const state = { snapshot: null, index: [], entries: {}, drafts: {}, query: '', action: '', page: 1, pageSize: 100,
-    visible: [], status: 'waiting', error: '', lastAttempt: 0, loading: false, attempted: false };
+    visible: [], status: 'waiting', error: '', sourceFailure: false, lastAttempt: 0, loading: false, attempted: false };
   const request = options.fetch;
   const now = options.now || (() => Date.now());
   const pending = new Map(), parts = new Map();
@@ -132,6 +154,7 @@ export function createCloseBrowser(options) {
     state.snapshot = payload; state.index = sortCloseIndex(payload.index);
     state.status = payload.status === 'delayed' || !closeScoreIsCurrent(payload, now(), options.calendarCheck) ? 'delayed' : 'ok';
     state.error = Array.isArray(payload.errors) ? payload.errors.join('；') : '';
+    state.sourceFailure = payload.source_failure === true || !!state.error && state.error !== '最新收盘评分尚未完成或超出已核验日历；当前显示历史收盘日期';
     if (setVisible) state.visible = viewCodes();
     notify(); return true;
   }
@@ -221,7 +244,11 @@ export function createCloseBrowser(options) {
       try { const latest = await staticPayload(codes, true);
         if (latest.score_date > manifest.score_date) return latest;
         if (latest.score_date === manifest.score_date && closeSnapshotIdentity(latest) !== closeSnapshotIdentity(manifest)) throw new Error('同日收盘源冲突');
-      } catch { /* 新源失败时保留已完整核验的历史结果及其日期。 */ }
+      } catch (error) {
+        // 历史分片仍可展示，但规范源失败必须保留，不能冒充例行等待。
+        accepted.source_failure = true;
+        accepted.errors = ['收盘评分规范源核验失败：' + String(error.message || error)];
+      }
     }
     return accepted;
   }
@@ -242,7 +269,7 @@ export function createCloseBrowser(options) {
       return accept(payload, !codes);
     } catch (error) {
       if (codes || generation === viewRequest) {
-        state.error = String(error.message || error); state.status = state.snapshot ? 'delayed' : 'unavailable'; notify();
+        state.sourceFailure = true; state.error = String(error.message || error); state.status = state.snapshot ? 'delayed' : 'unavailable'; notify();
       }
       return false;
     } finally { state.loading = false; }
@@ -265,10 +292,91 @@ export function createCloseBrowser(options) {
     state.drafts[code] = { code, name: row.getAttribute('data-name') || '', checked: checkbox.checked, price: price.value, shares: shares.value };
   }
   return { state, accept, load, ensure, matching, viewCodes, remember,
+    availability: () => closeScoreAvailability(state, now(), options.calendarCheck),
     isCurrent: () => !!state.snapshot && state.status === 'ok' && closeScoreIsCurrent(state.snapshot, now(), options.calendarCheck),
     selected: () => Object.values(state.drafts).filter(item => item.checked),
     setView(query, action, page) { state.query = String(query || '').trim().slice(0, 80); state.action = String(action || ''); state.page = Math.max(1, Math.floor(page || 1)); return load(); },
     refresh(codes) { return load().then(async accepted => { if (accepted) return ensure(codes || []); return false; }); } };
+}
+
+// 两页共用发布值与门槛；只展示，不重新加权或按舍入数字重判。
+export function closeSelectionEvidenceHTML(entry, snapshot) {
+  if (!entry) return '<p>收盘指标与条件明细待加载</p>';
+  const number = value => typeof value === 'number' && Number.isFinite(value) ? String(value) : '未提供';
+  const checks = Array.isArray(entry.buy_checks) ? entry.buy_checks : [];
+  const checkHTML = check => '<li data-selection-check="' + closeEscape(check.key) + '">' + closeEscape(check.label)
+    + '：' + (!check.known ? '待核验' : check.hit ? '通过' : '未通过') + '；原值 ' + closeEscape(number(check.value))
+    + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
+  const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
+  return '<p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>'
+    + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；独立宏观来源版本未提供）：</p><ul>'
+    + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
+    + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')
+    + '</ul><p>共用财务指标（参与质量评分，并检查买入底线，不再加一次分）：</p><ul>'
+    + ['debt_equity','capex_to_profit'].map(key => '<li>' + key + '：原值 ' + closeEscape(number(metrics[key] && metrics[key].value))
+      + '；状态 ' + closeEscape(metrics[key] && metrics[key].status || 'missing') + '</li>').join('') + '</ul>';
+}
+
+export function updateCloseSelectionEvidence(doc, controller) {
+  for (const row of Array.from(doc.querySelectorAll('tr[data-close-pick]'))) {
+    const cell = row.querySelector('[data-pick-buy-checks]'); if (!cell) continue;
+    const entry = controller.state.entries[row.getAttribute('data-pick')];
+    const html = closeSelectionEvidenceHTML(entry, controller.state.snapshot);
+    let details = cell.querySelector('[data-unified-selection-evidence]');
+    if (!details) { details = doc.createElement('details'); details.setAttribute('data-unified-selection-evidence',''); cell.appendChild(details); }
+    if (details.__selectionHTML !== html) { details.innerHTML = '<summary>统一评分与全部门槛依据</summary>' + html; details.__selectionHTML = html; }
+  }
+}
+
+export function createCloseReportView(doc, controller, options = {}) {
+  let host = null, body = null, ensuring = false, ensured = '';
+  const history = doc.getElementById('sec-scores');
+  if (!history || !options.isReportPage) return { render() {}, visibleCodes: () => [] };
+  // 必须在接纳新CLOSE改写SITE之前捕获原批次，旧报告永不追写新日期。
+  const historicalDate = history.getAttribute('data-score-as-of') || options.historyDate || '未提供';
+  const historicalBuilt = history.getAttribute('data-score-built-at') || options.historyBuilt || '未提供';
+  const archive = doc.createElement('details'), summary = doc.createElement('summary');
+  archive.setAttribute('data-selection-history',''); summary.textContent = '报告生成时评分（历史快照） · ' + historicalDate + ' · 生成 ' + historicalBuilt;
+  history.parentNode.insertBefore(archive, history); archive.appendChild(summary); archive.appendChild(history);
+  const oldHeading = history.querySelector('h2'); if (oldHeading) oldHeading.textContent = '报告生成时企业评分（历史快照）';
+  host = doc.createElement('section'); host.id = '__close-report'; host.className = 'card'; archive.parentNode.insertBefore(host, archive);
+  host.innerHTML = '<h2>当前统一选股结果（前50名）</h2><p id="__close-report-state"></p>'
+    + '<p class="small">与勾选选股共用同一收盘评分及默认顺序。宏观负责择时门槛，企业分不再叠加宏观分；指标共用，风险底线保留。历史回测与下载仍保留原始日期。</p>'
+    + '<div class="scroll"><table><thead><tr><th>代码</th><th>名称</th><th>收盘建议</th><th>总分</th><th>收盘价</th><th>收盘PE</th><th>收盘PB</th><th>收盘股息率%</th><th>估值分</th><th>质量分</th><th>分红分</th><th>行业政策分</th><th>统一条件与依据</th></tr></thead><tbody id="__close-report-rows"></tbody></table></div>';
+  body = doc.getElementById('__close-report-rows');
+  function visibleCodes() { return controller.state.index.slice(0,50).map(item => item.code); }
+  function render() {
+    const state = controller.state, snapshot = state.snapshot, availability = controller.availability();
+    doc.getElementById('__close-report-state').textContent = snapshot ? '收盘评分日 ' + snapshot.score_date + ' · 生成 ' + snapshot.built_at
+      + ' · 已评分 ' + snapshot.universe.scored + '只 · 数据批次 ' + snapshot.score_date + '/' + snapshot.built_at
+      + ' · 模型版本 ' + (snapshot.model_version || '生产者未提供') + (controller.isCurrent() ? ' · 最近合格收盘' : ' · 历史参考：' + availability.message)
+      : '当前统一评分尚未可用：' + (state.error || availability.message || '等待合格收盘发布');
+    const html = state.index.slice(0,50).map(item => {
+      const entry = state.entries[item.code], number = x => typeof x === 'number' ? x.toFixed(2) : '—';
+      return '<tr data-report-code="' + closeEscape(item.code) + '"><td>' + closeEscape(item.code) + '</td><td>' + closeEscape(item.name) + '</td><td>' + closeEscape(item.action) + '</td>'
+        + '<td data-selection-total="' + closeEscape(item.code) + '">' + number(item.total) + '</td>'
+        + ['price','pe','pb','dy'].map(key => '<td data-selection-field="' + key + '">' + (entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : '—') + '</td>').join('')
+        + ['valuation','quality','dividend','policy'].map(key => '<td>' + number(entry && entry[key]) + '</td>').join('')
+        + '<td style="white-space:normal;min-width:320px"><details><summary>统一评分与全部门槛依据</summary>' + closeSelectionEvidenceHTML(entry,snapshot) + '</details></td></tr>';
+    }).join('');
+    if (body.__selectionHTML !== html) {
+      // 异步明细补齐或批次刷新时，按股票保留用户展开的依据。
+      const expanded = new Set(Array.from(body.querySelectorAll('tr[data-report-code]'))
+        .filter(row => row.querySelector('details')?.hasAttribute('open')).map(row => row.getAttribute('data-report-code')));
+      body.innerHTML = html; body.__selectionHTML = html;
+      Array.from(body.querySelectorAll('tr[data-report-code]')).forEach(row => {
+        if (expanded.has(row.getAttribute('data-report-code'))) row.querySelector('details').setAttribute('open', '');
+      });
+    }
+    const missing = visibleCodes().filter(code => !state.entries[code]);
+    const identity = snapshot && snapshot.score_date + '/' + snapshot.built_at + '/' + missing.join(',');
+    if (missing.length && !ensuring && ensured !== identity) {
+      ensuring = true; ensured = identity;
+      Promise.resolve(controller.ensure(missing)).finally(() => { ensuring = false; render(); });
+    }
+  }
+  return { render, visibleCodes };
 }
 
 export function createCloseSelectionView(doc, controller, options) {
@@ -293,12 +401,14 @@ export function createCloseSelectionView(doc, controller, options) {
       if (changed) controller.remember(row);
       const card = row.closest('.card'); if (card) { card.hidden = true; card.setAttribute('data-close-replaced', ''); }
     });
+    // 选股页充分利用大屏宽度；窄屏仍在表格滚动容器内横向查看。
+    if (options.isPickPage) main.setAttribute('data-close-pick-wide', '');
     host = doc.createElement('section'); host.id = '__close-selection'; host.className = 'card';
-    host.innerHTML = '<h3>全 A 股收盘选股</h3><p class="small" id="__close-coverage"></p>'
+    host.innerHTML = '<style>main[data-close-pick-wide]{max-width:none}#__close-selection table{min-width:1680px}#__close-selection .close-total{min-width:240px;width:260px;white-space:normal}#__close-selection [data-quality-evidence]{font-size:12px;font-weight:400;line-height:1.5;white-space:normal;overflow-wrap:break-word}</style><h3>全 A 股收盘选股</h3><p class="small" id="__close-coverage"></p>'
       + '<p class="muted small">评分、买入条件和财务指标固定在标明的收盘日；适用行业须同时满足原买入条件、债务股权比率&lt;0.8和五年资本开支比例&lt;25%。行业豁免单列，不表示数值达标。盘中现价只用于行情和个人成本检查。</p>'
       + '<form id="__close-filter"><label>搜索股票（中文名称或代码） <input id="__close-query" type="search" maxlength="80" autocomplete="off"></label> '
       + '<label>收盘建议 <select id="__close-action"><option value="">全部</option><option>建仓</option><option>接近建仓</option><option>观望</option><option>回避</option><option>候选</option></select></label> <button type="submit" class="b">搜索</button></form>'
-      + '<p id="__close-page-state" class="small" role="status"></p><div class="scroll"><table><thead><tr><th>选</th><th>代码</th><th>名称</th><th>收盘建议</th><th>收盘总分</th><th>收盘价</th><th>收盘 PE</th><th>收盘 PB</th><th>收盘股息率%</th>'
+      + '<p id="__close-page-state" class="small" role="status"></p><div class="scroll"><table><thead><tr><th>选</th><th>代码</th><th>名称</th><th>收盘建议</th><th class="close-total">收盘总分</th><th>收盘价</th><th>收盘 PE</th><th>收盘 PB</th><th>收盘股息率%</th>'
       + '<th data-pick-financial-header="debt_equity">债务股权比率（优良&lt;0.8）</th><th data-pick-financial-header="capex_to_profit">五年资本开支÷净利润（达标&lt;25%）</th><th data-pick-buy-checks>收盘买入条件</th><th>买入价</th><th>股数</th></tr></thead><tbody id="__close-rows"></tbody></table></div>'
       + '<p><button id="__close-prev" type="button" class="b b2">上一页</button> <button id="__close-next" type="button" class="b b2">下一页</button> <span id="__close-selected" class="small"></span></p>';
     const firstCard = original[0] && original[0].closest('.card');
@@ -328,7 +438,7 @@ export function createCloseSelectionView(doc, controller, options) {
     doc.getElementById('__close-coverage').textContent = snapshot ? '最近合格收盘评分：' + snapshot.score_date + ' · 生成 ' + snapshot.built_at
       + ' · 市场 ' + universe.market_total + '只，粗筛通过 ' + universe.eligible_total + '只，尝试 ' + universe.attempted + '只，已评分 ' + universe.scored + '只，失败 ' + universe.failed + '只，粗筛排除 ' + universe.excluded + '只'
       + (snapshot.financial_coverage ? ' · 质量子项齐备 ' + snapshot.financial_coverage.quality.full + '只、部分可用 ' + snapshot.financial_coverage.quality.partial + '只（含行业豁免）；评分成功不等于完整财务核验' : ' · 财务覆盖统计待核验')
-      + (state.status === 'delayed' ? ' · 更新延迟，保留历史收盘结果' : '') : '尚无合格收盘评分，等待收盘数据发布。';
+      + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : '尚无合格收盘评分，等待收盘数据发布。';
     const matches = controller.matching(), codes = controller.viewCodes();
     const nextSignature = (snapshot && snapshot.built_at || '') + '|' + codes.join(',');
     if (signature !== nextSignature) {
@@ -362,14 +472,16 @@ export function createCloseSelectionView(doc, controller, options) {
       const actionPill = doc.createElement('span');
       actionPill.className = 'pill ' + ({'建仓':'great','接近建仓':'mid','观望':'weak','回避':'bad','候选':'mid','待核验':'mid'}[item.action] || 'mid');
       actionPill.textContent = item.action; cells[3].appendChild(actionPill);
-      cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700');
+      cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700;min-width:240px;width:260px;white-space:normal');
       [['total',4],['price',5],['pe',6],['pb',7],['dy',8]].forEach(([key, column]) => { cells[column].textContent = entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : key === 'total' && typeof item.total === 'number' ? item.total.toFixed(2) : '—'; });
       cells[4].title = '固定收盘评分 · ' + (snapshot && snapshot.score_date || '未知日期');
       const checks = entry && entry.buy_checks || [];
-      cells[11].textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
+      let checkSummary = cells[11].querySelector('[data-selection-check-summary]');
+      if (!checkSummary) { checkSummary = doc.createElement('span'); checkSummary.setAttribute('data-selection-check-summary', ''); cells[11].insertBefore(checkSummary, cells[11].firstChild); }
+      checkSummary.textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
       row.className = row.querySelector('input[type=checkbox]').checked ? 'picked' : '';
     });
-    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.error ? ' · ' + state.error : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
+    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
     doc.getElementById('__close-prev').disabled = state.page <= 1;
     doc.getElementById('__close-next').disabled = state.page * state.pageSize >= matches.length;
     // 只缓存少量离屏行；表单草稿独立按代码保存，避免浏览全市场后累积十万级DOM节点。

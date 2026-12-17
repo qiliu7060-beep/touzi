@@ -19,7 +19,7 @@ const initial=Date.parse('2026-12-16T17:00:00+08:00'),calendar={version:'cn-a-20
 const fees={commission_rate:.00025,commission_min:5,stamp_duty_rate:.0005,transfer_fee_rate:.00001};
 const buy=x=>Math.max(5,x*.00025)+x*.00001,sell=x=>Math.max(5,x*.00025)+x*.00051;
 async function exercise(create,label){
- const doc=new Document(),memory=new Map();let owner={displayName:'Alice'},clock=initial,requests=0,put=0,fail=false,serverActor='a'.repeat(64),ledger=[{'代码':'600989','名称':'测试','买入日期':'2026-12-14','买入价':'10','股数':'1000'}];
+ const doc=new Document(),memory=new Map();let owner={displayName:'Alice'},clock=initial,requests=0,put=0,fail=false,failRead=false,serverActor='a'.repeat(64),ledger=[{'代码':'600989','名称':'测试','买入日期':'2026-12-14','买入价':'10','股数':'1000'}];
  let account={revision:0,settings:null},plans={plans:{}};
  const fetcher=async(url,init)=>{
   requests++;
@@ -31,11 +31,18 @@ async function exercise(create,label){
    const code=new URL('https://example.com'+url).searchParams.get('code'),prior=plans.plans[code]?.revision||0;
    assert.equal(b.expected_revision,prior);plans.plans[code]={revision:prior+1,plan:b.plan};return Response.json({revision:prior+1});
   }
+  if(failRead)throw Error('read unavailable');
   return Response.json(url==='/api/holding-account'?account:plans,{headers:{'X-Holding-Actor':serverActor}});
  };
  const view=create(doc,{path:'/legacy/my.html',cloud:true,owner:()=>owner,now:()=>clock,calendar,getLedger:()=>ledger,getQuotes:()=>({'600989':{code:'600989',price:12,quote_ts:'2026-12-16T16:15:00+08:00'}}),getFees:()=>fees,buyFees:buy,sellFees:sell,quoteFresh:()=>true,fetch:fetcher,storage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)},confirm:()=>true});
+ assert.equal(view.evaluate('600989').action,'待复核','尚未读回不能把null计划当作新用户');
  await view.refresh();assert.equal(requests,2);await view.refresh();assert.equal(requests,2,'行情刷新不反复读取私人数据');
+ assert.equal(view.evaluate('600989').action,'持有观察');assert.equal(view.evaluate('600989').proposal.remaining_shares,1000);
+ assert.match(doc.getElementById('__holding-rules').textContent,/未确认项仍未覆盖/);
+ assert.match(doc.getElementById('__holding-result').textContent,/本次无交易（0 股）/);
  const node=id=>doc.getElementById('__holding-'+id),edit=async(id,v)=>{node(id).value=v;await node(id).dispatch('input');};
+ await edit('nav','100');await edit('cash','101');assert.equal(await view.saveAccount(),false);
+ assert.equal(view.state.loaded,true);assert.equal(view.evaluate('600989').action,'持有观察','本地表单校验失败不抹除已接受读回');
  await edit('nav','100000');await edit('cash','30000');assert.equal(await view.saveAccount(),true);
  await edit('capital_base','100000');await edit('realized_pnl','0');await edit('review_on','2026-12-20');await edit('buy_reason','验证理由');await edit('expectation','预期');
  for(const k of ['bad_market_adverse','unclear_adverse','expectation_failed','no_progress','reason_changed']){node(k).value='false';await node(k).dispatch('change');}
@@ -50,6 +57,9 @@ async function exercise(create,label){
  for(let i=0;i<5;i++){clock+=1000;view.render();assert.equal(view.evaluate('600989').proposal.desired_shares,500);}
  assert.equal(put,before);
  ledger=[{...ledger[0],'股数':'500'}];view.render();assert.equal(view.evaluate('600989').review_matches,false);
+ assert.equal(view.evaluate('600989').action,'历史风险待确认');assert.equal(view.evaluate('600989').proposal.shares,null);
+ assert.match(node('rules').textContent,/历史人工记录第4条/);assert.match(node('result').textContent,/未生成操作计划/);
+ await view.refresh(true);assert.equal(view.evaluate('600989').action,'历史风险待确认','读回重建历史警示');
  // 未填写主观资料不能隐藏已知的10%硬退出。
  const risk=view.evaluate('600989',{code:'600989',price:8,quote_ts:'2026-12-16T16:15:00+08:00'});assert.equal(risk.action,'退出');
  // 新一轮必须明确操作，不能行情刷新自动重设固定资金。
@@ -57,11 +67,18 @@ async function exercise(create,label){
  await edit('capital_base','100000');await edit('realized_pnl','0');for(const k of ['bad_market_adverse','unclear_adverse','expectation_failed','no_progress','reason_changed'])node(k).value='false';
  fail=true;assert.equal(await view.savePlan(),false);const failedPuts=put;assert.equal(view.state.uncertain,true);
  await view.refresh();assert.equal(put,failedPuts);assert.equal(await view.savePlan(),false,'不确定保存不能重放');
+ assert.notEqual(view.evaluate('600989').action,'持有观察','保存结果未知不能掩盖为正常观察');
  fail=false;await view.refresh(true);assert.equal(view.state.uncertain,false);assert.equal(node('capital_base').value,'100000','显式读回显示已保存文档');
  // 切换身份立即清除旧个人状态，即使显示名相同也不复用旧actor。
  owner={displayName:'Alice'};serverActor='b'.repeat(64);account={revision:0,settings:null};plans={plans:{}};view.render();
  assert.equal(view.state.actor,'');assert.equal(Object.keys(view.state.plans).length,0);assert.equal(node('realized_pnl').value,'');
- await view.refresh();assert.equal(view.state.actor,serverActor);
+ assert.equal(view.evaluate('600989').action,'待复核','切号后需重新读取私人资料');
+ await view.refresh();assert.equal(view.state.actor,serverActor);assert.equal(view.evaluate('600989').action,'持有观察');
+ failRead=true;assert.equal(await view.refresh(true),false);assert.equal(view.state.loaded,false);
+ assert.equal(view.evaluate('600989').action,'待复核','读取失败与正常无计划严格区分');
+ assert.match(node('status').textContent,/读取失败/);
+ assert.equal(view.evaluate('600989',{code:'600989',price:8,quote_ts:'2026-12-16T16:15:00+08:00'}).action,'退出','读失败仍优先独立价格止损');
+ failRead=false;assert.equal(await view.refresh(true),true);assert.equal(view.evaluate('600989').action,'持有观察');
  console.log(label+': manual plans, fixed reduction, owner isolation, live edits, unknown writes and risk fallback passed');
 }
 await exercise(api.createHoldingPolicy,'module');

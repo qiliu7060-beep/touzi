@@ -274,14 +274,16 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   const oldHost = host;
   assert.match(host.textContent,/待复核/);
   assert.equal(await h.api.loadCloseScores(true),true);
-  assert.match(host.textContent,/待复核/,'评分完成仍需本人确认，不能自动判定安全');
+  assert.match(host.textContent,/待复核/,'评分完成不能代替私人计划成功读回');
   assert.match(host.textContent,/七条止损/);
   assert.match(host.textContent,/行情 2026-10-26 12:05:00/);
   assert.match(host.textContent,/非连续交易时段/);
   assert.equal(host,oldHost);
   const actionCell = host.querySelector('p[data-q="000001.decision_note"]');
   assert.ok(actionCell,'具体诊断与源时间必须紧靠动作，不能只放最后一列');
-  assert.match(actionCell.textContent,/主观状态由本人确认/);
+  assert.match(actionCell.textContent,/已核验 1\/7 条：第7条未触发/);
+  assert.match(actionCell.textContent,/未覆盖：第1条、第2条、第3条、第4条、第5条、第6条/);
+  assert.match(actionCell.textContent,/个人计划正在读取/,'真实未读回不能当成无计划新用户');
   for (const cost of [undefined,null,'',0,-1,NaN,Infinity]) {
     const missingCost=h.api.oneRow({...holding,'买入价':cost},quote);
     assert.equal(missingCost.action,'无法评估');

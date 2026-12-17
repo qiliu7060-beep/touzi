@@ -831,13 +831,15 @@ def view_report(res: dict[str, Any]) -> str:
     keys = VIEW_SECTIONS["report"]
     toc = "".join(f'<a href="#sec-{k}">{_esc(secs[k]["title"])}</a>'
                   for k in keys if k in secs)
-    body = [hero("完整报告", "本页保留生成时的完整历史快照和原始日期；当前宏观结果请查看总览或宏观与政策页。",
+    body = [hero("完整报告", "当前企业评分与勾选选股共用合格收盘结果；历史报告与回测保留原始日期，宏观区块标明各自来源时点。",
                  [("/", "回到总览"), ("/data", "数据新鲜度")]),
             f'<div class="hero-links">{toc}</div>']
     for k in keys:
         s = secs.get(k)
         if s:
             history_attr = ' data-macro-history' if k == "macro" else ""
+            if k == "scores":
+                history_attr += f' data-score-as-of="{_esc(res.get("as_of") or "")}" data-score-built-at="{_esc(res.get("built_at") or "")}"'
             body.append(f'<div id="sec-{k}"{history_attr}>{s["html"]}</div>')
     return "".join(body)
 
@@ -861,7 +863,7 @@ def view_rules(res: dict[str, Any], cfg) -> str:
     body = [hero("规则与费率", "个人持仓执行七条规则；公开评分和旧回测参数为辅助研究，"
                               "不能代替你的个人确认。",
                  [("/pick", "去勾选建仓"), ("/my", "我的持仓")])]
-    body.append('<section class="card" id="holding-policy-rules"><h2>个人持仓：七条止损与操作条件</h2><ol><li>本轮该股已实现净盈亏加当前估算清仓净盈亏，合计亏损达到本轮首次建仓时账户总资金的5%：退出。</li><li>行情不好且走势不利，本人确认：退出。</li><li>走势看不懂且对我不利，本人确认：退出。</li><li>买入后未实现预期，本人确认：本次减半。</li><li>复核日期已到且长期没有行情，本人确认：本次减半。</li><li>买入理由消失、变化或澄清，本人确认：本次减半。</li><li>当前持仓估算清仓净亏损严格超过含费成本的10%：退出；恰好10%不触发。</li></ol><p>退出优先于减半；多项逐步止损不叠加，同次复核不会随报价重复减半。实际成交后须更新台账、已实现净盈亏并重新复核。</p><p>七条均已核验且未触发时持有；只有本人另外允许加仓、填写预算且现金足够时才测算加仓数量。数据不足显示待复核，不自动抄底。预测及技术线仅供参考。股数受整手、T+1和可卖余额限制，价格及费用不保证实际成交。</p></section>')
+    body.append('<section class="card" id="holding-policy-rules"><h2>个人持仓：七条止损与操作条件</h2><ol><li>本轮该股已实现净盈亏加当前估算清仓净盈亏，合计亏损达到本轮首次建仓时账户总资金的5%：退出。</li><li>行情不好且走势不利，本人确认：退出。</li><li>走势看不懂且对我不利，本人确认：退出。</li><li>买入后未实现预期，本人确认：本次减半。</li><li>复核日期已到且长期没有行情，本人确认：本次减半。</li><li>买入理由消失、变化或澄清，本人确认：本次减半。</li><li>当前持仓估算清仓净亏损严格超过含费成本的10%：退出；恰好10%不触发。</li></ol><p>退出优先于减半；多项逐步止损不叠加，同次复核不会随报价重复减半。实际成交后须更新台账、已实现净盈亏并重新复核。</p><p>已核验价格风险优先退出；计划已成功读取、现价与全部持仓成本股数有效且第7条未触发时，主观项未确认可显示持有观察，不代表七条全部安全。第1条缺资金基准或已实现盈亏时明确未覆盖。旧人工风险记录随持仓或费率变化后显示历史风险待确认，不重复减半。七条均已核验未触发时持有；只有本人另外允许加仓、填写预算且现金足够时才测算加仓数量。读取失败或必要价格成本缺失仍待复核，不自动抄底。预测及技术线仅供参考。股数受整手、T+1和可卖余额限制，价格及费用不保证实际成交。</p></section>')
     body.append("<details><summary>旧公开评分与回测规则（不驱动个人持仓）</summary>" + R.render_plan_rules(plan) + "</details>")
     body.append(card("手续费口径（`[fees]`）", _fees_table(fees)))
     body.append(card("打分权重（`[stock_weights]` / `[macro_weights]`）", _weights_table(cfg)))

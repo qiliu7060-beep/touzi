@@ -719,7 +719,7 @@ def render_stocks(scores: pd.DataFrame, top: int = 50,
         rows.append(f"<tr>{''.join(tds)}</tr>")
     extra = '<th class="l">逐项理由</th>' if explain_map else ""
     return f"""
-<h2>{no}、当前个股打分（前 {min(top, len(df))} 名）</h2>
+<h2>{no}、报告生成时企业评分（历史快照，前 {min(top, len(df))} 名）</h2>
 <div class="card">
 <p class="small muted">总分 = 估值 45% + 质量 30% + 股息 15% + 政策 10%（缺失项在可用项间重新归一化）。
 评级：A+ ≥80、A ≥72、B ≥62、C ≥50、其余 D。</p>

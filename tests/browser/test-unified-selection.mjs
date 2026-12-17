@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { webcrypto, createHash } from 'node:crypto';
+import { browserTestRuntimes } from './browser-test-runtime.mjs';
+// 完整Sites工作区与独立Python仓库共用同一份测试。
+const helper = new URL('../lib/close-browser.mjs', import.meta.url);
+const { sortCloseIndex } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
+
+const mixed = [
+  {code:'000004',action:'观望',total:99}, {code:'000003',action:'建仓',total:50},
+  {code:'000002',action:'建仓',total:50}, {code:'000001',action:'建仓',total:null},
+  {code:'000006',action:'回避',total:100}, {code:'000005',action:'接近建仓',total:40},
+  {code:'000008',action:'待核验',total:90}, {code:'000007',action:'候选',total:90},
+];
+const untouched = JSON.stringify(mixed);
+assert.deepEqual(sortCloseIndex(mixed).map(item => item.code), ['000002','000003','000001','000005','000004','000006','000007','000008']);
+assert.equal(JSON.stringify(mixed), untouched, '展示排序不能改写快照身份');
+
+// 测试用轻量DOM，解析真实生成的HTML并保留节点身份，不连接用户账户或真实行情。
+class TextNode {
+  constructor(value) { this.nodeType = 3; this.nodeValue = value; }
+  get textContent() { return this.nodeValue; }
+}
+class Element {
+  constructor(tag, attrs = {}) { this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = { ...attrs }; this.childNodes = []; this.style = {}; this.listeners = {}; this.checked = false; this._value = ''; }
+  get classList() {
+    return { add: (...names) => { this.className = [...new Set(this.className.split(' ').filter(Boolean).concat(names))].join(' '); },
+      remove: (...names) => { this.className = this.className.split(' ').filter(name => !names.includes(name)).join(' '); },
+      contains: name => this.className.split(' ').includes(name) };
+  }
+  get children() { return this.childNodes.filter(node => node.nodeType === 1); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get id() { return this.attrs.id || ''; } set id(value) { this.attrs.id = value; }
+  get className() { return this.attrs.class || ''; } set className(value) { this.attrs.class = value; }
+  get value() { return this._value || (this.tagName === 'SELECT' && this.children[0] && this.children[0].getAttribute('value')) || ''; }
+  set value(value) { this._value = String(value); }
+  get textContent() { return this.childNodes.map(node => node.textContent).join(''); }
+  set textContent(value) { this.childNodes = [new TextNode(String(value))]; }
+  get innerHTML() { return this._html || this.textContent; }
+  set innerHTML(html) {
+    this._html = html; this.childNodes = [];
+    const stack = [this];
+    for (const token of html.match(/<[^>]+>|[^<]+/g) || []) {
+      if (token.startsWith('</')) { if (stack.length > 1) stack.pop(); continue; }
+      if (!token.startsWith('<')) { stack.at(-1).appendChild(new TextNode(token.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))); continue; }
+      const match = token.match(/^<(\w+)([^>]*)>/); if (!match) continue;
+      const attrs = {};
+      for (const attr of match[2].matchAll(/([\w-]+)(?:="([^"]*)"|'([^']*)'|=([^\s>]+))?/g)) attrs[attr[1]] = attr[2] ?? attr[3] ?? attr[4] ?? '';
+      const element = new Element(match[1], attrs); stack.at(-1).appendChild(element);
+      if (!['input','br','hr','img','meta','link'].includes(match[1])) stack.push(element);
+    }
+  }
+  appendChild(node) { if (node.parentNode) node.parentNode.removeChild(node); node.parentNode = this; this.childNodes.push(node); return node; }
+  removeChild(node) { this.childNodes.splice(this.childNodes.indexOf(node), 1); node.parentNode = null; return node; }
+  insertBefore(node, before) { if (node.parentNode) node.parentNode.removeChild(node); const index = this.childNodes.indexOf(before); if (index < 0) return this.appendChild(node); node.parentNode = this; this.childNodes.splice(index, 0, node); return node; }
+  setAttribute(key, value) { this.attrs[key] = String(value); }
+  getAttribute(key) { return Object.hasOwn(this.attrs, key) ? this.attrs[key] : null; }
+  hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
+  matches(selector) {
+    if (selector.includes(' ')) { const parts = selector.split(' '); const last = parts.pop(); return this.matches(last) && !!(this.parentNode && this.parentNode.closest(parts.join(' '))); }
+    const match = selector.match(/^(\w+)?(?:#([\w-]+)|\.([\w-]+))?(?:\[([^=\]]+)(?:="?([^"\]]*)"?)?\])?$/);
+    return !!match && (!match[1] || this.tagName === match[1].toUpperCase()) && (!match[2] || this.id === match[2])
+      && (!match[3] || this.className.split(' ').includes(match[3])) && (!match[4] || this.hasAttribute(match[4]) && (match[5] === undefined || this.getAttribute(match[4]) === match[5]));
+  }
+  querySelectorAll(selector) { return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  closest(selector) { return this.matches(selector) ? this : this.parentNode ? this.parentNode.closest(selector) : null; }
+  addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
+  dispatch(name, event = {}) { for (const callback of this.listeners[name] || []) callback.call(this, { preventDefault() {}, ...event }); }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  focus() {}
+}
+
+const date = '2026-10-23', quoteAt = date + 'T15:01:00+08:00', builtAt = date + 'T17:23:00+08:00';
+const start = Date.parse('2026-10-26T10:00:00+08:00');
+const calendar = JSON.parse(readFileSync(browserTestRuntimes(import.meta.url)[0].file, 'utf8').match(/const MARKET_CALENDAR = (.*);/)[1]);
+const index = Array.from({ length: 1001 }, (_, offset) => ({ code: String(offset + 1).padStart(6, '0'), name: '虚拟企业' + (offset + 1),
+  action: offset < 20 ? '建仓' : offset < 60 ? '接近建仓' : '观望', total: 90 - offset / 100,
+  shard: `close-score-parts/${date}-abcdef-${Math.floor(offset / 100)}.json` }));
+function entry(item) { return { ...item, price: 10, pe: 8, pb: 1, dy: 4, quote_ts: quoteAt,
+  buy_checks: [{ key: 'debt_equity', label: '债务股权比率<0.8', hit: true, known: true, value: .6, threshold: .8 }],
+  sell_snapshot: { exit: [], reduce: [], warn: [], missing: [], missing_warn: [], financial_missing: [], financial_warn: [] }, sell_checks: [],
+  financial_capability: true, financial_analysis: { status: 'missing', metrics: {}, years: [], quality: {} } }; }
+const allEntries = Object.fromEntries(index.map(item => [item.code, entry(item)]));
+const base = { schema_version: 1, kind: 'touzi-close-v1', status: 'ok', score_date: date, quote_at: quoteAt, built_at: builtAt,
+  trading_calendar: calendar, index, universe: { market_total: 1200, eligible_total: 1005, attempted: 1005, scored: 1001, failed: 4, excluded: 195 },
+  plan: { sell_stop_loss: -.25, sell_take_profit: 1.5, reduce_ratio: .5 },
+  fees: { commission_min: 5, commission_rate: .00025, stamp_duty_rate: .0005, transfer_fee_rate: .00001 }, errors: [] };
+
+function harness(file) {
+  let now = start, offline = false, corrupt = false, localMissing = false, remoteOffline = false;
+  const requests = [], writes = [];
+  const root = new Element('html'), head = root.appendChild(new Element('head')), main = root.appendChild(new Element('main'));
+  main.appendChild(new Element('p', { class: 'sub' })).textContent = '财务两项并非新增买入硬门槛';
+  const card = main.appendChild(new Element('section', { class: 'card' }));
+  card.innerHTML = '<h3>旧跟踪选股</h3><table><tr><th>旧表头</th></tr><tr data-pick="000001" data-name="虚拟企业1"><td><input type="checkbox"></td>'
+    + '<td></td>'.repeat(9) + '<td><input class="ip" type="text"></td><td><input class="is" type="text"></td></tr></table>';
+  root.appendChild(new Element('input', { id: '__pdate' })).value = '2026-10-26';
+  root.appendChild(new Element('input', { id: '__pnote' })).value = '';
+  const document = { head, readyState: 'loading', hidden: false, addEventListener() {},
+    getElementById(id) { return root.querySelector('#' + id); }, querySelector(selector) { return root.querySelector(selector); },
+    querySelectorAll(selector) { return root.querySelectorAll(selector); }, createElement(tag) { return new Element(tag); } };
+  class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
+  const parts = new Map();
+  for (let i = 0; i < index.length; i += 100) {
+    const group = index.slice(i, i + 100), path = group[0].shard;
+    const text = JSON.stringify({ schema_version: 1, kind: 'touzi-close-part-v1', score_date: date, entries: Object.fromEntries(group.map(item => [item.code, allEntries[item.code]])) });
+    parts.set(path, text);
+  }
+  const manifest = { ...base, shards: [...parts].map(([path, text]) => ({ path, sha256: createHash('sha256').update(text).digest('hex'), codes: Object.keys(JSON.parse(text).entries) })) };
+  async function fetch(url, init) {
+    requests.push(url);
+    if (offline || localMissing && url === 'close-scores.json'
+      || remoteOffline && url.startsWith('https://raw.githubusercontent.com/')) return new Response('', { status: 404 });
+    if (url.startsWith('/api/scores/close?')) {
+      const params = new URL(url, 'https://test.invalid').searchParams;
+      const wanted = params.has('codes') ? params.get('codes').split(',') : sortCloseIndex(index).filter(item => (!params.get('q') || (item.code + ' ' + item.name).includes(params.get('q')))
+        && (!params.get('action') || item.action === params.get('action'))).slice((Number(params.get('page') || 1) - 1) * 100, Number(params.get('page') || 1) * 100).map(item => item.code);
+      return Response.json({ ...base, entries: Object.fromEntries(wanted.map(code => [code, allEntries[code]])) });
+    }
+    const relative = url.replace('https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/', '');
+    if (relative === 'close-scores.json') return Response.json(manifest);
+    if (parts.has(relative)) return new Response(corrupt ? '{}' : parts.get(relative));
+    if (url === '/api/me') return Response.json({ user: { id: 'virtual-test-only', displayName: '虚拟测试账户' } });
+    if (url === '/api/ledger') {
+      if (init && init.method === 'PUT') { writes.push(JSON.parse(init.body).holdings); }
+      return Response.json({ holdings: [] });
+    }
+    throw new Error('测试禁止未声明网络请求：' + url);
+  }
+  const location = { pathname: '/live/pick.html' };
+  const context = { module: { exports: {} }, window: { __SITE__: { entries: {}, as_of:'2026-10-12',built_at:'2026-10-12 12:38' }, location }, location, document,
+    Date: Clock, TextDecoder, TextEncoder, AbortSignal, crypto: webcrypto, fetch, setTimeout() {}, clearTimeout() {}, localStorage: { getItem() { return null; }, setItem(key, value) { writes.push(JSON.parse(value)); } } };
+  const instrumented = readFileSync(file, 'utf8').replace(/\}\)\(\);\s*$/, `
+    window.__quoteRecovery = {
+      seed(rows, quotes) { LEDGER = rows; QUOTES = quotes; renderLive(); },
+      quotes(value) { QUOTES = value; }, render: renderLive
+    };
+  })();`);
+  runInNewContext(instrumented, context);
+  return { api: context.module.exports, context, doc: document, oldCard: card, requests, writes, parts, manifest,
+    setNow(value) { now = value; }, setOffline(value) { offline = value; }, setCorrupt(value) { corrupt = value; }, setLocalMissing(value) { localMissing = value; },
+    setRemoteOffline(value) { remoteOffline = value; } };
+}
+
+// 发布企业分和条件共用原值；宏观门槛取批次捕获值，不读取当前宏观卡片。
+for (const value of Object.values(allEntries)) {
+  Object.assign(value,{valuation:80,quality:81,dividend:82,policy:40});
+  value.financial_analysis.metrics={debt_equity:{value:.6,status:'ok'},capex_to_profit:{value:.2,status:'ok'}};
+  value.buy_checks.unshift({key:'macro',label:'宏观背景分≥45',known:true,hit:true,value:51,threshold:45});
+}
+allEntries['000022'].buy_checks.push({key:'graham',label:'PE×PB≤50',known:true,hit:false,value:90,threshold:50});
+allEntries['000022'].buy_checks.push({key:'capex_to_profit',label:'资本开支<25%',known:false,hit:false,value:.2,threshold:.25,note:'状态missing，不能通过'});
+allEntries['000022'].financial_analysis.metrics.capex_to_profit={value:.2,status:'missing'};
+for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath of ['/report','/live/report.html']) {
+  const h=harness(target.file);h.context.window.location.pathname=reportPath;
+  const main=h.doc.querySelector('main'), historical=main.appendChild(new Element('div',{id:'sec-scores'}));
+  historical.innerHTML='<h2>六、当前个股打分（前50名）</h2><table><tr><td>历史旧总分99.99</td></tr></table>';
+  const backtest=main.appendChild(new Element('div',{id:'sec-port_bt'}));backtest.textContent='原始历史回测不变';
+  assert.equal(await h.api.loadCloseScores(true),true);
+  const report=h.doc.getElementById('__close-report'),reportRows=h.doc.getElementById('__close-report-rows').querySelectorAll('tr[data-report-code]');
+  const pickRows=h.doc.getElementById('__close-rows').querySelectorAll('tr[data-pick]');
+  assert.equal(reportRows.length,50);
+  assert.deepEqual(reportRows.map(row=>row.getAttribute('data-report-code')),pickRows.slice(0,50).map(row=>row.getAttribute('data-pick')));
+  reportRows.forEach((row,i)=>{
+    const code=row.getAttribute('data-report-code'),entry=h.api.closeState.state.entries[code];
+    assert.equal(row.querySelector('[data-selection-total]').textContent,entry.total.toFixed(2));
+    assert.ok(pickRows[i].children[4].textContent.startsWith(entry.total.toFixed(2)));
+    ['price','pe','pb','dy'].forEach((key,column)=>assert.equal(row.querySelector('[data-selection-field="'+key+'"]').textContent,pickRows[i].children[column+5].textContent));
+    assert.equal(row.querySelector('details').textContent,pickRows[i].querySelector('[data-unified-selection-evidence]').textContent);
+    assert.deepEqual(row.querySelectorAll('[data-selection-check]').map(check=>[check.getAttribute('data-selection-check'),check.textContent]),pickRows[i].querySelectorAll('[data-selection-check]').map(check=>[check.getAttribute('data-selection-check'),check.textContent]));
+  });
+  const archived=h.doc.querySelector('[data-selection-history]');
+  assert.match(archived.querySelector('summary').textContent,/2026-10-12/);assert.match(archived.textContent,/99.99/);
+  assert.match(report.textContent,/2026-10-23/);assert.doesNotMatch(report.textContent,/99.99/);
+  assert.equal(backtest.textContent,'原始历史回测不变');
+  const failed=reportRows.find(row=>row.getAttribute('data-report-code')==='000022');
+  assert.match(failed.textContent,/未通过/);assert.match(failed.textContent,/待核验/);assert.match(failed.textContent,/51/);
+  assert.match(failed.textContent,/状态 missing/);assert.doesNotMatch(failed.textContent,/资本开支<25%：通过/);
+  const box=pickRows[0].querySelector('input[type=checkbox]');box.checked=true;
+  const input=pickRows[0].querySelector('input.ip');input.value='9.75';
+  const evidence=pickRows[0].querySelector('[data-unified-selection-evidence]');evidence.setAttribute('open','');
+  const firstCode=reportRows[0].getAttribute('data-report-code');reportRows[0].querySelector('details').setAttribute('open','');
+  h.api.renderCloseSelection();assert.equal(pickRows[0].querySelector('input.ip'),input);assert.equal(input.value,'9.75');assert.equal(box.checked,true);
+  assert.equal(pickRows[0].querySelector('[data-unified-selection-evidence]'),evidence);
+  assert.equal(evidence.hasAttribute('open'),true,'选股重绘保留依据节点及展开状态');
+  // 模拟首屏明细尚未加载，检查补齐前后的表格重绘都保留展开状态。
+  delete h.api.closeState.state.entries[firstCode];h.api.renderCloseSelection();
+  assert.equal(h.doc.querySelector('tr[data-report-code="'+firstCode+'"]').querySelector('details').hasAttribute('open'),true);
+  await h.api.closeState.ensure([firstCode]);
+  assert.equal(h.doc.querySelector('tr[data-report-code="'+firstCode+'"]').querySelector('details').hasAttribute('open'),true);
+  assert.equal(pickRows[0].querySelector('[data-unified-selection-evidence]'),evidence);assert.equal(evidence.hasAttribute('open'),true);
+  h.setOffline(true);await h.api.closeState.refresh([]);
+  assert.match(h.doc.getElementById('__close-report-state').textContent,/历史参考/);
+  assert.match(archived.querySelector('summary').textContent,/2026-10-12/);
+  assert.equal(h.doc.getElementById('__close-report-rows').querySelectorAll('tr[data-report-code]').length,50);
+  console.log(target.file+' '+reportPath+': shared report/pick scores, conditions, macro capture, original history, inputs and expanded evidence passed');
+}
