@@ -1,3 +1,4 @@
+import { validateCloseMacroBasis } from './close-browser.mjs';
 import { validateIndicatorEvidence } from './pick-financial.mjs';
 import { marketClock, validCalendar } from './market-calendar.mjs';
 
@@ -19,7 +20,7 @@ export type CloseShard = { path: string; sha256: string; codes: string[] };
 export type CloseManifest = {
   schema_version: 1; kind: string; score_date: string; quote_at: string; built_at: string;
   trading_calendar: unknown; universe: Record<string, number>; plan: Record<string, number>;
-  fees: Record<string, number>; financial_coverage?: unknown; index: CloseIndex[]; shards: CloseShard[];
+  fees: Record<string, number>; macro_basis?: {schema_version:1;input_policy:string;snapshot_id:string;as_of:string;computed_at:string;score:number}; financial_coverage?: unknown; index: CloseIndex[]; shards: CloseShard[];
 };
 export type CloseEntry = JsonObject & { code: string; name: string; action: string; total: number | null;
   price: number; quote_ts: string; buy_checks: JsonObject[]; sell_checks: JsonObject[]; sell_snapshot: JsonObject };
@@ -79,6 +80,7 @@ export function validateCloseManifest(value: unknown, now = Date.now()): CloseMa
   const clock = marketClock(Date.parse(day + 'T16:00:00+08:00'), data.trading_calendar);
   requireClose(clock && clock.open && clock.day === day, '收盘日期不在已核验交易日历内');
   closedQuote(data.quote_at, day, built);
+  validateCloseMacroBasis(data);
   const universe = closeObject(data.universe);
   for (const key of ['market_total', 'eligible_total', 'attempted', 'scored', 'failed', 'excluded'])
     requireClose(Number.isSafeInteger(universe[key]) && Number(universe[key]) >= 0 && Number(universe[key]) <= MAX_CLOSE_CODES);
@@ -206,6 +208,7 @@ export function validateClosePart(value: unknown, manifest: CloseManifest, descr
     requireClose(text(item.industry, 100) && text(item.grade, 10));
     const buyChecks = validateChecks(item.buy_checks, true), sellChecks = validateChecks(item.sell_checks, false);
     validateFinancial(item, built, buyChecks, manifest.plan);
+    validateCloseMacroBasis(manifest,buyChecks,sellChecks);
     if (item.action === '建仓') requireClose(buyChecks.every(check => check.known && check.hit), '建仓必须满足所有适用买入门槛');
     const snapshot = closeObject(item.sell_snapshot);
     for (const key of ['exit', 'reduce', 'warn', 'missing', 'missing_warn', 'financial_warn', 'financial_missing'])

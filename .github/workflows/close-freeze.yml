@@ -64,7 +64,7 @@ jobs:
           if [[ -n "$CLOSE_SCORE_DATE" ]]; then
             args+=(--score-date "$CLOSE_SCORE_DATE")
           fi
-          python scripts/close_batch.py prepare --use-archive "${args[@]}" --github-output "$GITHUB_OUTPUT"
+          python scripts/close_batch.py prepare --freeze-only --use-archive "${args[@]}" --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.freeze.outputs.run == 'true' && steps.freeze.outputs.archived != 'true'
         with:

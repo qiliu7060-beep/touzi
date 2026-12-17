@@ -195,5 +195,13 @@ for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath
   assert.match(h.doc.getElementById('__close-report-state').textContent,/历史参考/);
   assert.match(archived.querySelector('summary').textContent,/2026-10-12/);
   assert.equal(h.doc.getElementById('__close-report-rows').querySelectorAll('tr[data-report-code]').length,50);
+  const canonical={...h.manifest,built_at:date+'T18:00:00+08:00',entries:allEntries,plan:{...base.plan,buy_min_macro_score:45},macro_basis:{schema_version:1,input_policy:'upstream-observed-live',snapshot_id:'a'.repeat(64),as_of:date,computed_at:date+'T17:30:00+08:00',score:51},errors:[],status:'ok'};
+  assert.equal(h.api.closeState.accept(canonical,true),true);h.api.renderCloseSelection();
+  assert.match(h.doc.getElementById('__close-report-state').textContent,/本次评分采用宏观分 51/);
+  assert.match(h.doc.getElementById('__close-coverage').textContent,/本次评分采用宏观分 51/);
+  assert.match(h.doc.getElementById('__close-report-state').textContent,/aaaaaaaaaaaaaaaa/);
+  assert.throws(()=>h.api.closeState.accept({...canonical,built_at:date+'T18:01:00+08:00',macro_basis:{...canonical.macro_basis,snapshot_id:'b'.repeat(64)}},true),/同日/);
+  assert.throws(()=>h.api.closeState.accept({...canonical,macro_basis:{...canonical.macro_basis,score:40}},true),/宏观/);
+  assert.throws(()=>h.api.closeState.accept({...canonical,score_date:'2026-10-22'},true));
   console.log(target.file+' '+reportPath+': shared report/pick scores, conditions, macro capture, original history, inputs and expanded evidence passed');
 }

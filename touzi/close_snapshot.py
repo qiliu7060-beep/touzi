@@ -125,17 +125,56 @@ def validate_counts(counts, entry_count):
         raise ValueError("全市场覆盖数量不完整或不一致")
 
 
-def export_snapshot(entries, cfg, score_date, quote_at, counts, built_at=None):
+def validate_macro_basis(basis, score_date, built_at):
+    """可选的新收盘血缘必须完整；旧记录只能通过无字段分支兼容。"""
+    keys = {"schema_version", "input_policy", "snapshot_id", "as_of", "computed_at", "score"}
+    if not isinstance(basis, dict) or set(basis) != keys or type(basis["schema_version"]) is not int or basis["schema_version"] != 1:
+        raise ValueError("收盘宏观批次格式无效")
+    if basis["input_policy"] != "upstream-observed-live" or basis["as_of"] != score_date or not re.fullmatch(r"[a-f0-9]{64}", str(basis["snapshot_id"])):
+        raise ValueError("收盘宏观来源口径或日期无效")
+    if not isinstance(basis["computed_at"], str):
+        raise ValueError("收盘宏观计算时间无效")
+    computed, built = datetime.fromisoformat(basis["computed_at"]), datetime.fromisoformat(built_at)
+    if computed.tzinfo is None or built.tzinfo is None or computed.astimezone(TZ).date().isoformat() != score_date or computed > built or type(basis["score"]) not in (int, float) or not math.isfinite(basis["score"]) or not 0 <= basis["score"] <= 100:
+        raise ValueError("收盘宏观分数或计算时间无效")
+    return basis
+
+
+def canonical_macro_basis(context, score_date, built_at):
+    from .macro_context import validate_context
+    if not isinstance(context, dict):
+        raise ValueError("缺少完整canonical宏观证据")
+    value = validate_context(context, datetime.fromisoformat(built_at))
+    return validate_macro_basis({"schema_version": 1, "input_policy": value["input_policy"], "snapshot_id": value["snapshot_id"],
+        "as_of": value["as_of"], "computed_at": value["macro"]["computed_at"], "score": value["macro"]["score"]}, score_date, built_at)
+
+
+def same_day_macro_migration(previous, candidate):
+    if "macro_basis" in previous or "macro_basis" not in candidate or previous.get("score_date") != candidate.get("score_date"):
+        return False
+    validate_macro_basis(candidate["macro_basis"], candidate["score_date"], candidate["built_at"])
+    return datetime.fromisoformat(candidate["built_at"]) > datetime.fromisoformat(previous["built_at"])
+
+
+def export_snapshot(entries, cfg, score_date, quote_at, counts, built_at=None, macro_context=None):
     """构造完整manifest和不可变分片；调用方全部验证成功后再原子发布。"""
     built_at = built_at or datetime.now(TZ).isoformat()
     validate_close_time(score_date, quote_at, built_at)
     validate_counts(counts, len(entries))
+    basis = canonical_macro_basis(macro_context, score_date, built_at) if macro_context is not None else None
     for code, entry in entries.items():
         if not CODE.fullmatch(code) or entry.get("code") != code:
             raise ValueError("收盘条目身份或报价时间不一致")
         validate_close_time(score_date, entry.get("quote_ts", ""), built_at)
         if datetime.fromisoformat(entry["quote_ts"]) > datetime.fromisoformat(quote_at):
             raise ValueError("条目报价不能晚于清单报价")
+        if basis is not None:
+            checks = [check for check in entry.get("buy_checks", []) if check.get("key") == "macro"]
+            if len(checks) != 1 or checks[0].get("known") is not True or checks[0].get("value") != basis["score"]:
+                raise ValueError("股票买入宏观检查与冻结宏观批次不一致")
+            for check in entry.get("sell_checks", []):
+                if check.get("key") in ("sell_macro_score", "sell_macro_reduce_score") and check.get("value") != basis["score"]:
+                    raise ValueError("股票卖出宏观检查与冻结宏观批次不一致")
         total = entry.get("total")
         if type(total) not in (float, int) or not math.isfinite(total) or not 0 <= total <= 100:
             raise ValueError("评分缺失或无效，不能计入成功覆盖")
@@ -162,6 +201,12 @@ def export_snapshot(entries, cfg, score_date, quote_at, counts, built_at=None):
                     and type(v) in (int, float)},
                 "fees": {k: getattr(fee, k) for k in ("commission_rate", "commission_min", "stamp_duty_rate", "transfer_fee_rate")},
                 "financial_coverage": financial_coverage(entries), "index": index, "shards": shards}
+    if basis is not None:
+        from .macro_context import project_v1
+        manifest["macro_basis"] = basis
+        files[f"close-macro-contexts/{score_date}-{basis['snapshot_id']}.json"] = json_bytes(macro_context)
+        files["investment-context-v2.json"] = json_bytes(macro_context)
+        files["investment-context.json"] = json_bytes(project_v1(macro_context))
     encoded = json_bytes(manifest)
     if len(encoded) > MAX_MANIFEST_BYTES:
         raise ValueError("收盘清单超过2MiB，不发布")

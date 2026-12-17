@@ -25,13 +25,29 @@ def instant(text):
     return datetime.fromisoformat(text).replace(tzinfo=TZ)
 
 
+def macro_fixture(day, score=50.):
+    # 独立的固定当前来源样本，保留完整来源与摘要，不访问真实服务。
+    from touzi.macro_context import snapshot_id, validate_context
+    value = json.loads((Path(__file__).parent / 'fixtures/investment-context-v2.json').read_text(encoding='utf8'))
+    stamp = day + 'T14:59:00+08:00'
+    value.update(as_of=day, built_at=stamp)
+    value['macro'].update(score=score, computed_at=stamp)
+    for rule in value['macro']['rules'].values():
+        rule['score'] = score
+    for item in value['macro']['inputs'].values():
+        item.update(observation_date=day, fetched_at=stamp)
+    value['bond'].update(observation_date=day, fetched_at=stamp)
+    value['snapshot_id'] = snapshot_id(value)
+    return validate_context(value, datetime.fromisoformat(stamp))
+
+
 def manifest(day='2026-10-23'):
     cfg = load_config()
     quote = day + 'T16:15:00+08:00'
     built = day + 'T17:23:00+08:00'
     entry = public_entry(fixtures.CloseSnapshotTests().sample(), cfg, 50, quote)
     counts = dict(market_total=1, eligible_total=1, attempted=1, scored=1, failed=0, excluded=0)
-    return export_snapshot({entry['code']: entry}, cfg, day, quote, counts, built)[0]
+    return export_snapshot({entry['code']: entry}, cfg, day, quote, counts, built, macro_context=macro_fixture(day))[0]
 
 
 class CloseScheduleTests(unittest.TestCase):
@@ -48,9 +64,9 @@ class CloseScheduleTests(unittest.TestCase):
             for name, value in [('scripts.close_batch.bound_http', None),
                                 ('touzi.screener.Screener', fake),
                                 ('touzi.data.stock.fetch_realtime_quote', quotes),
-                                ('touzi.regime.build_macro_context', SimpleNamespace(macro_score=70.)),
+                                ('scripts.close_batch.current_macro_context', None),
                                 ('touzi.util.Cache', None)]:
-                stack.enter_context(patch(name, return_value=value))
+                stack.enter_context(patch(name, side_effect=lambda day, now: macro_fixture(day.isoformat()))) if name.endswith('current_macro_context') else stack.enter_context(patch(name, return_value=value))
             result = (prepare_scheduled(folder, *scheduled, now=now, previous={}) if scheduled
                       else prepare(folder, now=now, previous={}, target_day=target))
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8')) if result['run'] else None
@@ -91,7 +107,8 @@ class CloseScheduleTests(unittest.TestCase):
              patch('scripts.close_batch.subprocess.check_output',
                    side_effect=[json.dumps(artifact), json.dumps(trusted_run)]), \
              patch('scripts.close_batch.subprocess.run', side_effect=download), \
-             patch('scripts.close_batch.bound_http') as source:
+             patch('scripts.close_batch.bound_http') as source, \
+             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now: macro_fixture(day.isoformat())):
             root = Path(folder)
             result = prepare_scheduled(root / 'input', '2026-12-15T06:51:00Z',
                                        '23 21 * * 1-5', now=recovery, previous={},
@@ -123,7 +140,8 @@ class CloseScheduleTests(unittest.TestCase):
         captured = {'run': True, 'archived': True, 'score_date': '2026-12-14', 'status': 'ready'}
         now = instant('2026-12-14T17:23:00')
         with patch('scripts.close_batch.restore_close_input', return_value=captured) as restore, \
-             patch('scripts.close_batch.bound_http') as source:
+             patch('scripts.close_batch.bound_http') as source, \
+             patch('scripts.close_batch.bind_frozen_macro') as bind:
             self.assertEqual(prepare('unused', now=now, previous={}, restore=restore), captured)
             restore.assert_called_once()
             self.assertEqual(prepare('unused', now=now, previous=manifest('2026-12-14'),
@@ -294,7 +312,7 @@ class CloseScheduleTests(unittest.TestCase):
                        '--schedule', '23 21 * * 1-5', '--github-output', output]), \
                  patch('scripts.close_batch.prepare_scheduled', return_value=value) as recover:
                 main()
-            recover.assert_called_once_with('.close-input', '2026-12-11T10:56:34Z', '23 21 * * 1-5')
+            recover.assert_called_once_with('.close-input', '2026-12-11T10:56:34Z', '23 21 * * 1-5', freeze_only=False)
             text = Path(output).read_text(encoding='utf-8')
             self.assertIn('score_date=2026-12-11\n', text)
             self.assertIn('run=true\n', text)

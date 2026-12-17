@@ -48,6 +48,44 @@ export function closeScoreAvailability(state, now, calendarCheck) {
   return { kind: 'delayed', message: '公开收盘评分更新延迟，当前仅为历史结果；应有评分日期：' + expected };
 }
 
+// 可选canonical宏观快照是收盘评分证据，不追写独立当前宏观卡片。
+export function validateCloseMacroBasis(manifest, checks, sellChecks) {
+  if (!Object.hasOwn(manifest, 'macro_basis')) return;
+  const b = manifest.macro_basis;
+  const keys = ['schema_version','input_policy','snapshot_id','as_of','computed_at','score'];
+  const stamp = typeof b?.computed_at === 'string' ? Date.parse(b.computed_at) : NaN;
+  const rawDay = typeof b?.computed_at === 'string' ? b.computed_at.slice(0,10) : '';
+  const dayStamp = Date.parse(rawDay+'T00:00:00Z');
+  if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).length !== keys.length || !keys.every(k => Object.hasOwn(b,k))
+    || b.schema_version !== 1 || b.input_policy !== 'upstream-observed-live' || !/^[a-f0-9]{64}$/.test(b.snapshot_id || '')
+    || b.as_of !== manifest.score_date || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(b.computed_at || '')
+    || !Number.isFinite(stamp) || !Number.isFinite(dayStamp) || new Date(dayStamp).toISOString().slice(0,10) !== rawDay
+    || Number(b.computed_at.slice(11,13)) > 23 || Number(b.computed_at.slice(14,16)) > 59 || Number(b.computed_at.slice(17,19)) > 59
+    || stamp > Date.parse(manifest.built_at)
+    || new Date(stamp+28800000).toISOString().slice(0,10) !== b.as_of
+    || !Number.isFinite(b.score) || b.score < 0 || b.score > 100) throw new Error('收盘宏观基准未通过核验');
+  if (checks) {
+    const macro = checks.filter(c => c.key === 'macro');
+    if (macro.length !== 1 || macro[0].known !== true || macro[0].value !== b.score || !Number.isFinite(macro[0].threshold)
+      || !Number.isFinite(manifest.plan?.buy_min_macro_score) || macro[0].threshold !== manifest.plan.buy_min_macro_score
+      || macro[0].hit !== (b.score >= macro[0].threshold)) throw new Error('收盘宏观检查与冻结基准不一致');
+  }
+  for (const check of sellChecks || []) {
+    if (['sell_macro_score','sell_macro_reduce_score'].includes(check.key)
+      && (check.known !== true || check.value !== b.score || !Number.isFinite(manifest.plan?.[check.key])
+        || check.threshold !== manifest.plan[check.key] || check.hit !== (b.score <= check.threshold))) throw new Error('收盘宏观卖出检查与冻结基准不一致');
+  }
+}
+export function closeCanonicalUpgrade(old, next) {
+  return !Object.hasOwn(old,'macro_basis') && !!next.macro_basis && old.score_date === next.score_date
+    && Date.parse(next.built_at) > Date.parse(old.built_at);
+}
+function closeMacroText(snapshot) {
+  const b = snapshot?.macro_basis;
+  return b ? '本次评分采用宏观分 '+b.score+' · 计算时间 '+b.computed_at+' · 批次ID '+b.snapshot_id+'（日终冻结快照，独立当前宏观可能已推进）'
+    : '本次评分采用历史宏观口径；宏观批次未提供';
+}
+
 export function validateCloseBrowserPayload(payload, now) {
   if (!payload || payload.schema_version !== 1 || payload.kind !== 'touzi-close-v1'
       || !/^\d{4}-\d{2}-\d{2}$/.test(payload.score_date || '')
@@ -58,6 +96,7 @@ export function validateCloseBrowserPayload(payload, now) {
       || !Array.isArray(payload.index) || !payload.index.length || payload.index.length > 10000 || !payload.entries || Array.isArray(payload.entries)) {
     throw new Error('收盘评分格式或日期未通过核验');
   }
+  validateCloseMacroBasis(payload);
   const seen = new Set();
   payload.index.forEach(item => {
     if (!item || !/^\d{6}$/.test(item.code) || seen.has(item.code) || typeof item.name !== 'string'
@@ -93,6 +132,7 @@ export function validateCloseBrowserPayload(payload, now) {
         || !['exit','reduce','warn','missing','missing_warn'].every(key => Array.isArray(entry.sell_snapshot[key]) && entry.sell_snapshot[key].every(value => typeof value === 'string'))) {
       throw new Error('收盘评分明细未通过核验');
     }
+    validateCloseMacroBasis(payload, entry.buy_checks, entry.sell_checks);
     const item = payload.index.find(value => value.code === code);
     if (entry.total !== item.total || entry.action !== item.action) throw new Error('收盘评分明细与索引不一致');
     if (entry.action === '建仓' && entry.buy_checks.some(check => !check.hit || !check.known)) throw new Error('收盘建仓条件未全部通过');
@@ -105,7 +145,7 @@ function closeEscape(value) {
 }
 
 function closeSnapshotIdentity(payload) {
-  return JSON.stringify(['kind', 'score_date', 'built_at', 'quote_at', 'universe', 'plan', 'fees', 'index', 'shards']
+  return JSON.stringify(['kind', 'score_date', 'built_at', 'quote_at', 'universe', 'plan', 'fees', 'index', 'shards', 'macro_basis']
     .map(key => payload[key] === undefined ? null : payload[key]));
 }
 
@@ -143,7 +183,7 @@ export function createCloseBrowser(options) {
   function accept(payload, setVisible) {
     validateCloseBrowserPayload(payload, now());
     if (state.snapshot && payload.score_date === state.snapshot.score_date
-        && closeSnapshotIdentity(payload) !== closeSnapshotIdentity(state.snapshot)) {
+        && closeSnapshotIdentity(payload) !== closeSnapshotIdentity(state.snapshot) && !closeCanonicalUpgrade(state.snapshot,payload)) {
       throw new Error('同日合格收盘评分不能被另一版本覆盖');
     }
     if (state.snapshot && (payload.score_date < state.snapshot.score_date
@@ -241,9 +281,9 @@ export function createCloseBrowser(options) {
       wanted.forEach(code => { if (part.entries[code]) entries[code] = part.entries[code]; });
     }
     const accepted = Object.assign({}, manifest, { entries, status: 'ok', errors: [] });
-    if (!remote && !base && !closeScoreIsCurrent(manifest, now(), options.calendarCheck)) {
+    if (!remote && !base && (!closeScoreIsCurrent(manifest, now(), options.calendarCheck) || !manifest.macro_basis)) {
       try { const latest = await staticPayload(codes, true);
-        if (latest.score_date > manifest.score_date) return latest;
+        if (latest.score_date > manifest.score_date || closeCanonicalUpgrade(manifest,latest)) return latest;
         if (latest.score_date === manifest.score_date && closeSnapshotIdentity(latest) !== closeSnapshotIdentity(manifest)) throw new Error('同日收盘源冲突');
       } catch (error) {
         // 历史分片仍可展示，但规范源失败必须保留，不能冒充例行等待。
@@ -309,9 +349,9 @@ export function closeSelectionEvidenceHTML(entry, snapshot) {
     + '：' + (!check.known ? '待核验' : check.hit ? '通过' : '未通过') + '；原值 ' + closeEscape(number(check.value))
     + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
   const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
-  return '<p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
+  return '<p title="' + closeEscape(snapshot?.macro_basis?.snapshot_id || '') + '">' + closeEscape(closeMacroText(snapshot)) + '</p><p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
     + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>'
-    + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；独立宏观来源版本未提供）：</p><ul>'
+    + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；' + (snapshot?.macro_basis ? '采用上方冻结宏观批次' : '独立宏观来源版本未提供') + '）：</p><ul>'
     + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
     + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')
     + '</ul><p>共用财务指标（参与质量评分，并检查买入底线，不再加一次分）：</p><ul>'
@@ -351,7 +391,7 @@ export function createCloseReportView(doc, controller, options = {}) {
     const state = controller.state, snapshot = state.snapshot, availability = controller.availability();
     doc.getElementById('__close-report-state').textContent = snapshot ? '收盘评分日 ' + snapshot.score_date + ' · 生成 ' + snapshot.built_at
       + ' · 已评分 ' + snapshot.universe.scored + '只 · 数据批次 ' + snapshot.score_date + '/' + snapshot.built_at
-      + ' · 模型版本 ' + (snapshot.model_version || '生产者未提供') + (controller.isCurrent() ? ' · 最近合格收盘' : ' · 历史参考：' + availability.message)
+      + ' · ' + closeMacroText(snapshot) + ' · 模型版本 ' + (snapshot.model_version || '生产者未提供') + (controller.isCurrent() ? ' · 最近合格收盘' : ' · 历史参考：' + availability.message)
       : '当前统一评分尚未可用：' + (state.error || availability.message || '等待合格收盘发布');
     const html = state.index.slice(0,50).map(item => {
       const entry = state.entries[item.code], number = x => typeof x === 'number' ? x.toFixed(2) : '—';
@@ -437,7 +477,7 @@ export function createCloseSelectionView(doc, controller, options) {
     capture();
     const snapshot = state.snapshot, universe = snapshot && snapshot.universe;
     doc.getElementById('__close-coverage').textContent = snapshot ? '最近合格收盘评分：' + snapshot.score_date + ' · 生成 ' + snapshot.built_at
-      + ' · 市场 ' + universe.market_total + '只，粗筛通过 ' + universe.eligible_total + '只，尝试 ' + universe.attempted + '只，已评分 ' + universe.scored + '只，失败 ' + universe.failed + '只，粗筛排除 ' + universe.excluded + '只'
+      + ' · ' + closeMacroText(snapshot) + ' · 市场 ' + universe.market_total + '只，粗筛通过 ' + universe.eligible_total + '只，尝试 ' + universe.attempted + '只，已评分 ' + universe.scored + '只，失败 ' + universe.failed + '只，粗筛排除 ' + universe.excluded + '只'
       + (snapshot.financial_coverage ? ' · 质量子项齐备 ' + snapshot.financial_coverage.quality.full + '只、部分可用 ' + snapshot.financial_coverage.quality.partial + '只（含行业豁免）；评分成功不等于完整财务核验' : ' · 财务覆盖统计待核验')
       + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : '尚无合格收盘评分，等待收盘数据发布。';
     const matches = controller.matching(), codes = controller.viewCodes();

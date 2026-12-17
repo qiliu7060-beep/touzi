@@ -17,6 +17,7 @@ from tests.test_close_snapshot import QUOTE, BUILT
 from touzi.close_snapshot import public_entry
 from touzi.config import load_config
 from touzi.market_calendar import TZ
+from tests.test_close_schedule import macro_fixture
 
 
 class CloseBatchTests(unittest.TestCase):
@@ -40,7 +41,7 @@ class CloseBatchTests(unittest.TestCase):
         cfg=load_config()
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);codes=[f"{i:06d}" for i in range(1,11)]
-            atomic_json(root/'input/context.json',dict(score_date='2026-10-23',quote_at=QUOTE,codes=codes,market_total=12,eligible_total=10,excluded=2))
+            atomic_json(root/'input/context.json',dict(score_date='2026-10-23',quote_at=QUOTE,codes=codes,market_total=12,eligible_total=10,excluded=2,macro_context=macro_fixture('2026-10-23'),macro_bound_at=BUILT))
             atomic_json(root/'input/batches.json',[{'batch':0,'codes':codes}])
             entries={c:public_entry(fixtures.CloseSnapshotTests().sample(c),cfg,50,QUOTE) for c in codes}
             entries[codes[0]]["financial_analysis"]["metrics"]["debt_equity"]["fetched_at"]="2026-10-22T17:22:59+08:00"
@@ -80,7 +81,7 @@ class CloseBatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch('scripts.close_batch.bound_http'), \
              patch('touzi.screener.Screener', return_value=fake), \
              patch('touzi.data.stock.fetch_realtime_quote', return_value=quotes), \
-             patch('touzi.regime.build_macro_context', return_value=SimpleNamespace(macro_score=70.)), \
+             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now: macro_fixture(day.isoformat())), \
              patch('touzi.util.Cache'):
             result = prepare(folder, previous={}, now=datetime(2026, 10, 26, 17, 23, tzinfo=TZ))
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8'))
@@ -120,9 +121,9 @@ class CloseBatchTests(unittest.TestCase):
              patch('scripts.close_batch.datetime') as clock, \
              patch('touzi.screener.Screener', return_value=fake), \
              patch('touzi.data.stock.fetch_realtime_quote', return_value=quotes), \
-             patch('touzi.regime.build_macro_context', return_value=SimpleNamespace(macro_score=70.)), \
+             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now: macro_fixture(day.isoformat())), \
              patch('touzi.util.Cache'):
-            clock.now.side_effect = [start, returned, returned]
+            clock.now.side_effect = [start, returned, returned, returned, returned]
             self.assertTrue(prepare(folder)['run'])
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8'))
             self.assertEqual(context['quote_times']['000001'], '2026-10-26T16:09:30+08:00')
@@ -137,7 +138,7 @@ class CloseBatchTests(unittest.TestCase):
             root = Path(folder)
             codes = [f'{i:06d}' for i in range(1, 11)]
             context = dict(score_date='2026-10-23', quote_at=QUOTE, codes=codes,
-                           market_total=12, eligible_total=10, excluded=2)
+                           market_total=12, eligible_total=10, excluded=2, macro_context=macro_fixture('2026-10-23'), macro_bound_at=BUILT)
             atomic_json(root / 'input/context.json', context)
             atomic_json(root / 'input/batches.json', [{'batch': 0, 'codes': codes[:5]}, {'batch': 1, 'codes': codes[5:]}])
             entries = {c: public_entry(fixtures.CloseSnapshotTests().sample(c), cfg, 50, QUOTE) for c in codes[:-1]}

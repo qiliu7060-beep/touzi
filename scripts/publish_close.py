@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -13,7 +14,8 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from touzi.close_snapshot import validate_close_time, validate_counts
+from touzi.close_snapshot import validate_close_time, validate_counts, canonical_macro_basis, same_day_macro_migration, validate_macro_basis
+from touzi.macro_context import validate_context, validate_v1, project_v1, input_rollback, MAX_CONTEXT_BYTES
 
 REPOSITORY = "qiliu7060-beep/touzi"
 BRANCH = "close-data"
@@ -57,6 +59,26 @@ def validate_folder(folder):
         files[name] = data
     if codes != set(by_code):
         raise ValueError("索引覆盖不完整")
+    if "macro_basis" in manifest:
+        basis = validate_macro_basis(manifest["macro_basis"], manifest["score_date"], manifest["built_at"])
+        proof_path = f"close-macro-contexts/{manifest['score_date']}-{basis['snapshot_id']}.json"
+        for name in ("investment-context.json", "investment-context-v2.json", proof_path):
+            with (root / name).open('rb') as source:
+                raw_context = source.read(MAX_CONTEXT_BYTES + 1)
+            if len(raw_context) > MAX_CONTEXT_BYTES:
+                raise ValueError("收盘宏观资产超出大小限制")
+            files[name] = raw_context
+        context = validate_context(files[proof_path], datetime.fromisoformat(manifest["built_at"]))
+        if canonical_macro_basis(context, manifest["score_date"], manifest["built_at"]) != basis or json.loads(files["investment-context-v2.json"]) != context or json.loads(files["investment-context.json"]) != project_v1(context):
+            raise ValueError("收盘宏观证据与投影不一致")
+        for shard in manifest["shards"]:
+            for entry in json.loads(files[shard["path"]])["entries"].values():
+                checks = [c for c in entry["buy_checks"] if c.get("key") == "macro"]
+                if len(checks) != 1 or checks[0].get("known") is not True or checks[0].get("value") != basis["score"]:
+                    raise ValueError("收盘条目宏观分与证据不一致")
+                for check in entry.get("sell_checks", []):
+                    if check.get("key") in ("sell_macro_score", "sell_macro_reduce_score") and check.get("value") != basis["score"]:
+                        raise ValueError("收盘卖出宏观分与证据不一致")
     return manifest, files
 
 
@@ -77,31 +99,59 @@ def publish(folder, token, request=None):
                 return None
             # 不输出请求头、token或原始远端报文。
             raise RuntimeError(f"数据分支发布失败：HTTP {exc.code}") from None
-    old = api("GET", "/git/ref/heads/" + BRANCH, missing=True)
-    parent = old["object"]["sha"] if old else None
-    base = api("GET", "/git/commits/" + parent)["tree"]["sha"] if parent else None
-    if old:
-        previous = api("GET", "/contents/close-scores.json?ref=" + BRANCH, missing=True)
-        if previous:
-            previous = json.loads(base64.b64decode(previous["content"]))
-            # 不能回退交易日，也不能第二次覆盖同日成功快照。
-            if previous.get("score_date", "") >= manifest["score_date"]:
-                return {"published": False, "reason": "该交易日或更新日期已有合格评分"}
-    elements = []
-    for name, data in files.items():
-        blob = api("POST", "/git/blobs", {"content": base64.b64encode(data).decode(), "encoding": "base64"})
-        elements.append({"path": name, "mode": "100644", "type": "blob", "sha": blob["sha"]})
-    tree_data = {"tree": elements}
-    if base:
-        tree_data["base_tree"] = base
-    tree = api("POST", "/git/trees", tree_data)
-    commit = api("POST", "/git/commits", {"message": "Publish close scores " + manifest["score_date"],
-                 "tree": tree["sha"], "parents": [parent] if parent else []})
-    if parent:
-        api("PATCH", "/git/refs/heads/" + BRANCH, {"sha": commit["sha"], "force": False})
-    else:
-        api("POST", "/git/refs", {"ref": "refs/heads/" + BRANCH, "sha": commit["sha"]})
-    return {"published": True, "sha": commit["sha"], "score_date": manifest["score_date"]}
+    for attempt in range(3):
+        old = api("GET", "/git/ref/heads/" + BRANCH, missing=True)
+        parent = old["object"]["sha"] if old else None
+        base = api("GET", "/git/commits/" + parent)["tree"]["sha"] if parent else None
+        assets = dict(files)
+        if old:
+            previous = api("GET", "/contents/close-scores.json?ref=" + parent, missing=True)
+            if previous:
+                previous = json.loads(base64.b64decode(previous["content"]))
+                if previous.get("score_date", "") >= manifest["score_date"] and not same_day_macro_migration(previous, manifest):
+                    return {"published": False, "reason": "该交易日或更新日期已有合格评分"}
+            if "macro_basis" in manifest:
+                new = json.loads(assets["investment-context-v2.json"])
+                previous_v2 = api("GET", "/contents/investment-context-v2.json?ref=" + parent, missing=True)
+                preserve = False
+                if previous_v2:
+                    prior = validate_context(base64.b64decode(previous_v2["content"]), freshness=False)
+                    preserve = input_rollback(new, prior) or datetime.fromisoformat(new["built_at"]) < datetime.fromisoformat(prior["built_at"])
+                previous_v1 = api("GET", "/contents/investment-context.json?ref=" + parent, missing=True)
+                if previous_v1:
+                    prior = validate_v1(base64.b64decode(previous_v1["content"]), freshness=False)
+                    candidate = project_v1(new)
+                    preserve = preserve or any(datetime.fromisoformat(candidate[key]) < datetime.fromisoformat(prior[key]) for key in ("built_at",)) or any(datetime.fromisoformat(candidate["macro"][key]) < datetime.fromisoformat(prior["macro"][key]) for key in ("computed_at",)) or candidate["bond"]["observation_date"] < prior["bond"]["observation_date"] or datetime.fromisoformat(candidate["bond"]["fetched_at"]) < datetime.fromisoformat(prior["bond"]["fetched_at"])
+                if preserve:
+                    # 日终采用的不可变proof仍同树晋升；当前主页若更晚则不回退其资产。
+                    assets.pop("investment-context-v2.json")
+                    assets.pop("investment-context.json")
+        elements = []
+        for name, data in assets.items():
+            blob = api("POST", "/git/blobs", {"content": base64.b64encode(data).decode(), "encoding": "base64"})
+            elements.append({"path": name, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        tree_data = {"tree": elements}
+        if base:
+            tree_data["base_tree"] = base
+        tree = api("POST", "/git/trees", tree_data)
+        commit = api("POST", "/git/commits", {"message": "Publish close scores " + manifest["score_date"], "tree": tree["sha"], "parents": [parent] if parent else []})
+        if parent:
+            try:
+                api("PATCH", "/git/refs/heads/" + BRANCH, {"sha": commit["sha"], "force": False})
+            except RuntimeError as error:
+                if attempt < 2 and any(f"HTTP {code}" in str(error) for code in (409, 422)):
+                    continue
+                raise
+        else:
+            api("POST", "/git/refs", {"ref": "refs/heads/" + BRANCH, "sha": commit["sha"]})
+        if "macro_basis" in manifest:
+            proof = f"close-macro-contexts/{manifest['score_date']}-{manifest['macro_basis']['snapshot_id']}.json"
+            for name in ("close-scores.json", proof):
+                saved = api("GET", "/contents/" + name + "?ref=" + commit["sha"])
+                if base64.b64decode(saved["content"]) != assets[name]:
+                    raise ValueError("收盘canonical发布固定提交读回不一致")
+        return {"published": True, "sha": commit["sha"], "score_date": manifest["score_date"]}
+    raise RuntimeError("收盘数据分支并发更新，请重试")
 
 
 if __name__ == "__main__":

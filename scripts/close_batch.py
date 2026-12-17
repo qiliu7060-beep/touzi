@@ -141,6 +141,11 @@ def snapshot_covers(previous, day, now):
     if (len(set(codes)) != len(codes) or sorted(codes) != sorted(shard_codes)
             or previous["universe"]["scored"] / previous["universe"]["eligible_total"] < .9):
         raise ValueError("已有收盘清单覆盖无效")
+    if published_day == day:
+        from touzi.close_snapshot import validate_macro_basis
+        if "macro_basis" not in previous:
+            return False
+        validate_macro_basis(previous["macro_basis"], previous["score_date"], previous["built_at"])
     return True
 
 
@@ -232,11 +237,35 @@ def restore_close_input(folder, day, now):
     return None
 
 
-def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, restore=None):
+def current_macro_context(day, now):
+    """只复用完整验证的当前公开版本；缺当日版本应重试，不另算一套背景。"""
+    from touzi.macro_context import validate_context
+    from touzi.close_snapshot import canonical_macro_basis
+    request = urllib.request.Request(DATA_ROOT + "investment-context-v2.json", headers={"Cache-Control": "no-cache"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        raw = response.read(65537)
+    context = validate_context(raw, now)
+    canonical_macro_basis(context, day.isoformat(), now.isoformat())
+    return context
+
+
+def bind_frozen_macro(folder, day, now=None):
+    """价格归档保持原时刻；正式评分单独绑定真实当前宏观证据。"""
+    observed = now if now is not None else datetime.now(TZ)
+    value = current_macro_context(day, observed)
+    bound = now if now is not None else datetime.now(TZ)
+    from touzi.close_snapshot import canonical_macro_basis
+    canonical_macro_basis(value, day.isoformat(), bound.isoformat())
+    path = Path(folder) / "context.json"
+    context = json.loads(path.read_text(encoding="utf-8"))
+    context.update(macro_context=value, macro_score=value["macro"]["score"], macro_bound_at=bound.isoformat())
+    atomic_json(path, context)
+
+
+def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, restore=None, freeze_only=False):
     import pandas as pd
     from touzi.screener import Screener, _merge_live_quotes
     from touzi.data.stock import fetch_realtime_quote
-    from touzi.regime import build_macro_context
     from touzi.util import Cache
 
     # 固定now供确定性测试；真实运行在慢请求返回后重新读取时钟。
@@ -260,6 +289,8 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
     if restore is not None:
         archived = restore(folder, day, now)
         if archived is not None:
+            if not freeze_only:
+                bind_frozen_macro(folder, day, now=fixed_now)
             return archived
     recovery_window(day, now if restore is None else clock().astimezone(TZ))
     bound_http()
@@ -301,15 +332,11 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
     timestamps = sorted(accepted[c] for c in codes if c in accepted)
     # 分片各条保留自己的原始时间；manifest使用本批最晚真实收盘时间。
     final_quote = timestamps[-1]
-    macro = build_macro_context(cfg, cache=cache, proxy=screener.proxy, as_of=pd.Timestamp(now.replace(tzinfo=None)))
-    if not math.isfinite(float(macro.macro_score)):
-        raise ValueError("宏观背景分不可用，不发布伪完整收盘结果")
     # 所有批次共用截面底表、宏观、股息概览和债券基准，不按小批次重新排名。
     context = {"schema_version": 1, "score_date": day.isoformat(), "quote_at": final_quote,
                "universe": universe.to_dict("records"),
                "eligible": frozen.to_dict("records"), "codes": codes,
                "quote_times": {c: accepted[c] for c in codes if c in accepted},
-               "macro_score": float(macro.macro_score),
                "div_summary": screener._div_summary_map(), "bond": screener._bond_yield(),
                "market_total": len(universe), "eligible_total": len(codes), "excluded": len(rejected)}
     prepared_at = clock().astimezone(TZ)
@@ -319,11 +346,13 @@ def prepare(folder, batch_size=100, now=None, previous=None, target_day=None, re
     atomic_json(folder / "context.json", context)
     matrix = [{"batch": i // batch_size, "codes": codes[i:i + batch_size]} for i in range(0, len(codes), batch_size)]
     atomic_json(folder / "batches.json", matrix)
+    if not freeze_only:
+        bind_frozen_macro(folder, day, now=fixed_now)
     return {"run": True, "status": "ready", "matrix": {"include": [{"batch": row["batch"]} for row in matrix]},
             "score_date": day.isoformat(), "eligible": len(codes)}
 
 
-def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, restore=None):
+def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, restore=None, freeze_only=False):
     """保留名义目标与漏更记录，仅恢复仍处于真实收盘窗口的新目标。"""
     observed = now if now is not None else datetime.now(TZ)
     if observed.tzinfo is None:
@@ -337,7 +366,7 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, res
         raise ValueError(f"目标日期 {original} 不在核验交易日历内")
     # 公告休市本来无需生成评分，不将休市误记为漏更。
     if not state:
-        return prepare(folder, now=now, previous=previous, target_day=original)
+        return prepare(folder, now=now, previous=previous, target_day=original, freeze_only=freeze_only)
     previous = prior_manifest() if previous is None else previous
     original_covered = snapshot_covers(previous, original, observed)
     selected = original
@@ -347,6 +376,8 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, res
         if restore is not None and not original_covered:
             archived = restore(folder, original, observed)
             if archived is not None:
+                if not freeze_only:
+                    bind_frozen_macro(folder, original, now=now)
                 return dict(archived, original_score_date=original.isoformat(),
                             recovered_target=False, missed_score_dates=[])
         latest = close_target(observed)
@@ -374,7 +405,7 @@ def prepare_scheduled(folder, created_at, schedule, now=None, previous=None, res
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write(message + "\n")
     result = prepare(folder, now=now, previous=previous if previous is not None else {},
-                     target_day=selected, restore=restore)
+                     target_day=selected, restore=restore, freeze_only=freeze_only)
     result.update(original_score_date=original.isoformat(), recovered_target=selected != original,
                   missed_score_dates=[original.isoformat()] if missed else [])
     return result
@@ -507,8 +538,13 @@ def assemble(folder, results, output, now=None):
         raise ValueError("全市场评分成功覆盖不足90%，保留上次合格版")
     counts = {k: context[k] for k in ("market_total", "eligible_total", "excluded")}
     counts.update(attempted=len(seen), scored=len(entries), failed=len(failed))
+    from touzi.close_snapshot import canonical_macro_basis
+    basis = canonical_macro_basis(context.get("macro_context"), context["score_date"], built_at.isoformat())
+    bound = datetime.fromisoformat(context["macro_bound_at"])
+    if bound.tzinfo is None or not datetime.fromisoformat(basis["computed_at"]) <= bound <= built_at:
+        raise ValueError("独立宏观绑定时间不可信")
     manifest, files = export_snapshot(entries, config(), context["score_date"], context["quote_at"], counts,
-                                      built_at.isoformat())
+                                      built_at.isoformat(), macro_context=context.get("macro_context"))
     write_snapshot(Path(output), files)
     atomic_json(Path(output) / "close-failures.json", {"score_date": context["score_date"], "failures": failed})
     return manifest
@@ -529,10 +565,12 @@ def main():
     parser.add_argument("--schedule", default="")
     parser.add_argument("--score-date", type=date.fromisoformat)
     parser.add_argument("--use-archive", action="store_true")
+    parser.add_argument("--freeze-only", action="store_true")
     args = parser.parse_args()
     if args.command == "prepare":
         target = scheduled_target(args.created_at, args.schedule) if args.schedule else args.score_date
         archive = {"restore": restore_close_input} if args.use_archive else {}
+        archive["freeze_only"] = args.freeze_only
         try:
             if args.schedule:
                 value = prepare_scheduled(args.folder, args.created_at, args.schedule, **archive)
