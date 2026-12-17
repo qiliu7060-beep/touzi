@@ -1,4 +1,4 @@
-"""���ȿ��ա���ȫ�ָ�������Actions���շ����Ž���ȫ��ʹ�ù̶�ʱ�Ӻͼ����ݡ�"""
+"""调度跨日、安全恢复窗口与Actions最终发布门禁；全部使用固定时钟和假数据。"""
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import date, datetime
@@ -36,7 +36,7 @@ def manifest(day='2026-10-23'):
 
 class CloseScheduleTests(unittest.TestCase):
     def freeze(self, now, quote='2026-10-29 15:05:00', target=date(2026, 10, 29), quotes=None, scheduled=None):
-        universe = pd.DataFrame([dict(code=f'{i:06d}', name=f'����{i}', industry='����ҵ',
+        universe = pd.DataFrame([dict(code=f'{i:06d}', name=f'测试{i}', industry='制造业',
                                      price=10., pe_ttm=10., pb=1.) for i in range(10)])
         if quotes is None:
             quotes = universe.copy()
@@ -100,9 +100,9 @@ class CloseScheduleTests(unittest.TestCase):
             self.assertEqual(result['archived_run'], 42)
             self.assertEqual(result['matrix'], {'include': [{'batch': 0}]})
             self.assertEqual(result['missed_score_dates'], [])
-            with self.assertRaisesRegex(ValueError, '��������û�����'):
+            with self.assertRaisesRegex(ValueError, '仍有批次没有完成'):
                 assemble(root / 'input', root / 'results', root / 'output', now=recovery)
-            # ͨ������ԭΪ10�²Ʊ���ȡʱ�䣻�ָ�����Ӧ�ṩ12����ʵ����������Ч�Ķ�������֤�ݡ�
+            # 通用样例原为10月财报获取时间；恢复场景应提供12月真实窗口内仍有效的独立财务证据。
             from touzi.data.financial import analyze_financials
             from tests.financial_fixtures import statement_tables
             entries = {}
@@ -110,10 +110,10 @@ class CloseScheduleTests(unittest.TestCase):
                 sample = fixtures.CloseSnapshotTests().sample(code)
                 sample.parts["quality"].detail["financial_analysis"] = analyze_financials(
                     statement_tables(capex=20., liabilities=60., fetched=origin.isoformat()),
-                    "����ҵ", as_of=recovery)
+                    "制造业", as_of=recovery)
                 entries[code] = public_entry(sample, load_config(), 50, origin.isoformat())
             atomic_json(root / 'results/batch.json', dict(batch=0, score_date='2026-12-14',
-                        entries=entries, failures={codes[-1]: '�ޱ���'}))
+                        entries=entries, failures={codes[-1]: '无报价'}))
             recovered = assemble(root / 'input', root / 'results', root / 'output', now=recovery)
             self.assertEqual(recovered['quote_at'], origin.isoformat())
             self.assertEqual(recovered['universe']['scored'], 9)
@@ -143,7 +143,7 @@ class CloseScheduleTests(unittest.TestCase):
                  patch('scripts.close_batch.subprocess.check_output', side_effect=responses), \
                  patch('scripts.close_batch.subprocess.run') as download, \
                  patch('scripts.close_batch.bound_http') as source:
-                with self.assertRaisesRegex(ValueError, '������ȫ���ָ̻�����'):
+                with self.assertRaisesRegex(ValueError, '超出安全收盘恢复窗口'):
                     prepare_scheduled('unused', '2026-12-15T06:51:00Z', '23 21 * * 1-5',
                                       now=instant('2026-12-15T14:52:00'), previous={},
                                       restore=restore_close_input)
@@ -161,7 +161,7 @@ class CloseScheduleTests(unittest.TestCase):
                 prepare('unused', now=instant('2026-12-14T17:23:00'), previous={},
                         restore=restore_close_input)
             source.assert_called_once()
-            with self.assertRaisesRegex(ValueError, '������ȫ���ָ̻�����'):
+            with self.assertRaisesRegex(ValueError, '超出安全收盘恢复窗口'):
                 prepare('unused', now=instant('2026-12-15T14:52:00'), previous={},
                         target_day=date(2026, 12, 14), restore=restore_close_input)
             source.assert_called_once()
@@ -199,14 +199,14 @@ class CloseScheduleTests(unittest.TestCase):
         self.assertEqual(context['quote_at'], '2026-12-11T16:15:00+08:00')
 
     def test_recovery_does_not_relabel_yesterdays_quote_as_today(self):
-        with self.assertRaisesRegex(ValueError, '��ʵ��������/ʱ�串�ǲ���'):
+        with self.assertRaisesRegex(ValueError, '真实收盘日期/时间覆盖不足'):
             self.freeze(instant('2026-12-11T18:57:36'), quote='2026-12-10 16:15:00',
                         scheduled=('2026-12-11T10:56:34Z', '23 21 * * 1-5'))
 
     def test_recovery_intraday_still_refuses_before_network(self):
         with patch('scripts.close_batch.prior_manifest', return_value={}), \
              patch('scripts.close_batch.bound_http') as source:
-            with self.assertRaisesRegex(ValueError, '©��'):
+            with self.assertRaisesRegex(ValueError, '漏更'):
                 prepare_scheduled('unused', '2026-12-11T02:46:06Z', '23 21 * * 1-5',
                                   now=instant('2026-12-11T10:47:00'))
             source.assert_not_called()
@@ -280,7 +280,7 @@ class CloseScheduleTests(unittest.TestCase):
                                       now=instant('2026-12-11T18:57:36'), previous={})
             text = Path(summary).read_text(encoding='utf-8')
             self.assertIn('2026-12-10', text)
-            self.assertIn('����©��', text)
+            self.assertIn('收盘漏更', text)
             self.assertIn('2026-12-11', text)
 
     def test_cli_scheduled_prepare_uses_recovery_and_exports_actual_selected_day(self):
@@ -308,7 +308,7 @@ class CloseScheduleTests(unittest.TestCase):
         for at, cron in [('2026-10-29T09:23:00Z', '23 9 * * 1-5'),
                          ('2026-10-29T21:23:00Z', '23 21 * * 1-5')]:
             self.assertEqual(scheduled_target(at, cron), date(2026, 10, 29))
-        # ���岹���ڱ���ʱ�����������������������ж��������塣
+        # 周五补偿在北京时间周六；不能误判周六休市而跳过周五。
         self.assertEqual(scheduled_target('2026-10-30T21:23:00Z', '23 21 * * 1-5'), date(2026, 10, 30))
         with self.assertRaises(ValueError):
             scheduled_target('2026-10-29T21:23:00Z', 'unrecognised')
@@ -323,14 +323,14 @@ class CloseScheduleTests(unittest.TestCase):
 
     def test_wrong_day_stale_intraday_and_future_quotes_fail(self):
         for quote in ['2026-10-28 15:05:00', '2026-10-30 15:05:00', '2026-10-29 14:59:59']:
-            with self.subTest(quote=quote), self.assertRaisesRegex(ValueError, '��ʵ��������/ʱ�串�ǲ���'):
+            with self.subTest(quote=quote), self.assertRaisesRegex(ValueError, '真实收盘日期/时间覆盖不足'):
                 self.freeze(instant('2026-10-30T00:17:00'), quote)
-        with self.assertRaisesRegex(ValueError, '��ʵ��������/ʱ�串�ǲ���'):
+        with self.assertRaisesRegex(ValueError, '真实收盘日期/时间覆盖不足'):
             self.freeze(instant('2026-10-29T15:05:00'), '2026-10-29 15:06:00')
 
     def test_opening_or_later_refuses_before_any_source(self):
         for now in ['2026-10-30T09:30:00', '2026-10-30T14:00:00', '2026-11-02T00:00:00']:
-            with patch('scripts.close_batch.bound_http') as source, self.assertRaisesRegex(ValueError, '©��'):
+            with patch('scripts.close_batch.bound_http') as source, self.assertRaisesRegex(ValueError, '漏更'):
                 prepare('unused', now=instant(now), previous={}, target_day=date(2026, 10, 29))
             source.assert_not_called()
 
@@ -338,7 +338,7 @@ class CloseScheduleTests(unittest.TestCase):
         with patch('scripts.close_batch.datetime') as clock:
             clock.now.side_effect = [instant('2026-10-30T09:29:00'), instant('2026-10-30T09:30:00')]
             # fixed now=None uses the real-clock branch, while network is mocked by freeze().
-            with self.assertRaisesRegex(ValueError, '©��'):
+            with self.assertRaisesRegex(ValueError, '漏更'):
                 self.freeze(None)
 
     def test_holiday_is_explicit_skip_unknown_calendar_is_error(self):
@@ -346,7 +346,7 @@ class CloseScheduleTests(unittest.TestCase):
             result = prepare('unused', now=instant('2026-10-02T00:17:00'), target_day=date(2026, 10, 1))
             self.assertEqual(result['status'], 'non_trading_day')
             source.assert_not_called()
-            with self.assertRaisesRegex(ValueError, '��������'):
+            with self.assertRaisesRegex(ValueError, '交易日历'):
                 prepare('unused', now=instant('2027-01-01T17:23:00'))
 
     def test_weekend_retained_quote_and_next_open_boundary(self):
@@ -399,7 +399,7 @@ class CloseScheduleTests(unittest.TestCase):
         with patch('sys.argv', ['close_batch.py', 'verify', '--score-date', '2026-10-29']):
             for previous in [None, manifest()]:
                 with patch('scripts.close_batch.prior_manifest', return_value=previous):
-                    with self.assertRaisesRegex(ValueError, '����©��'):
+                    with self.assertRaisesRegex(ValueError, '收盘漏更'):
                         main()
 
     def test_manifest_read_is_pinned_to_branch_commit(self):

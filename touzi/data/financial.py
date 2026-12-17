@@ -1,4 +1,4 @@
-"""�����ϲ��Ʊ����н��ȡ������������Ƚ��ͳһΪ�����Ԫ��"""
+"""公开合并财报：有界读取新浪三表，年度金额统一为人民币元。"""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -35,14 +35,14 @@ def number(value):
 
 
 def normalize_reports(code, source, reports, fetched_at):
-    """ֻ���ܾ�����ĺϲ�������ֶΣ����ӹ�ĸȨ��򼾶�������ȡ�"""
+    """只接受经核验的合并人民币字段；不从归母权益或季度推算年度。"""
     rows = []
     for raw_date, report in reports.items():
         date = pd.to_datetime(raw_date, format="%Y%m%d", errors="coerce")
         if pd.isna(date):
             continue
-        if report.get("rCurrency") != "CNY" or report.get("rType") != "�ϲ���ĩ":
-            raise ValueError(f"{code} {source} �Ʊ����Ǻϲ�����ҿھ�")
+        if report.get("rCurrency") != "CNY" or report.get("rType") != "合并期末":
+            raise ValueError(f"{code} {source} 财报不是合并人民币口径")
         values = {i.get("item_field"): i.get("item_value") for i in report.get("data", [])}
         row = {"code": plain_code(code), "report_date": str(date.date()), "fiscal_year": date.year,
                "source": SOURCE, "statement_scope": "consolidated", "currency": "CNY", "unit": "yuan",
@@ -54,12 +54,12 @@ def normalize_reports(code, source, reports, fetched_at):
             row[field] = next((number(values[k]) for k in aliases if number(values.get(k)) is not None), None)
         rows.append(row)
     if not rows:
-        raise ValueError(f"{code} {source} ����Ч�Ʊ�")
+        raise ValueError(f"{code} {source} 无有效财报")
     return pd.DataFrame(rows)
 
 
 def fetch_financial_statements(code, cache, ttl_days=1, diagnostic=None, include_deducted=False):
-    """�ֱ𻺴�������ʧ�ܾɻ��汣����ʵ��ȡʱ�䣬�ɴ�������ȷ������"""
+    """分别缓存三表；失败旧缓存保留真实获取时间，由纯分析明确降级。"""
     def fetch(source):
         started = time.monotonic()
         attempts, last_failure = 0, None
@@ -75,7 +75,7 @@ def fetch_financial_statements(code, cache, ttl_days=1, diagnostic=None, include
                     raw = response.read(4 * 1024 * 1024 + 1)
                     if len(raw) > 4 * 1024 * 1024:
                         phase = "response_limit"
-                        raise ValueError("�����Ʊ���Ӧ��������")
+                        raise ValueError("公开财报响应超出上限")
                 phase = "json"
                 payload = json.loads(raw)
                 phase = "structure"
@@ -99,20 +99,20 @@ def fetch_financial_statements(code, cache, ttl_days=1, diagnostic=None, include
         except Exception as exc:
             failure = last_failure or {"category": "cache"}
             emit_diagnostic(diagnostic, source, "failed", started, **failure)
-            LOG.warning("%s %s �Ʊ���ȡʧ��: category=%s http_status=%s elapsed_ms=%.1f���޿��ý��",
+            LOG.warning("%s %s 财报获取失败: category=%s http_status=%s elapsed_ms=%.1f；无可用结果",
                         plain_code(code), source, failure["category"], failure.get("http_status", "-"),
                         (time.monotonic() - started) * 1000)
             return source, pd.DataFrame()
     with ThreadPoolExecutor(max_workers=3) as pool:
         tables = dict(pool.map(fetch, AMOUNTS))
-    # Ĭ�ϲ������������󣻶������桢��Դʱ�估״̬�����ı�������Ϊ��
+    # 默认不新增生产请求；独立缓存、来源时间及状态，不改变三表行为。
     if include_deducted:
         tables["deducted_parent"] = fetch_deducted_parent_profit(code, cache, ttl_days=ttl_days)
     return tables
 
 
 def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
-    """�����������Ӧ��¶������ȣ����ڽ�ֹ����ȱ���˻ظ��ɴ��ڡ�"""
+    """计算连续五个应披露完整年度；日期截止不因缺年退回更旧窗口。"""
     now = pd.Timestamp(as_of or datetime.now(ZoneInfo("Asia/Shanghai")))
     now = now.tz_localize("Asia/Shanghai") if now.tzinfo is None else now.tz_convert("Asia/Shanghai")
     end = now.year - (1 if (now.month, now.day) > (4, 30) else 2)
@@ -147,7 +147,7 @@ def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
         stamp = actual_fetch(row)
         return stamp is not None and now - pd.Timedelta(days=ttl_days) <= stamp
     def dependency_fetch(rows):
-        # ÿ�����������п���ʵ�ʻ�ȡʱ�䣻��������δ֪�к�ȡ�����е���Сֵ��
+        # 每个依赖必须有可信实际获取时间；不能跳过未知行后取其余行的最小值。
         stamps = [actual_fetch(row) for row in rows]
         return min(stamps).isoformat() if stamps and all(stamp is not None for stamp in stamps) else None
     years = []
@@ -173,9 +173,9 @@ def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
         years.append(row)
     latest = frames["fzb"][max(frames["fzb"])] if frames["fzb"] else {}
     equity, liabilities = number(latest.get("total_equity")), number(latest.get("total_liabilities"))
-    # ����49���ʹ�á�������ҵ��������ֻƥ������ʽϸ����ҵ����
-    financial = any(k in industry for k in ("����", "����", "֤ȯ", "����"))
-    debt_exempt = financial or "���ز�" in industry
+    # 新浪49板块使用“金融行业”，不能只匹配申万式细分行业名。
+    financial = any(k in industry for k in ("银行", "保险", "证券", "金融"))
+    debt_exempt = financial or "房地产" in industry
     debt_status = "missing" if equity is None or liabilities is None else "ok"
     if debt_status == "ok" and (equity <= 0 or liabilities < 0):
         debt_status = "invalid"
@@ -199,7 +199,7 @@ def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
     if financial:
         capex_status = "not_applicable"
     if not industry.strip():
-        # ȱ����ҵʱ�޷�ȷ��ͨ����ֵ�����ԣ��������ͱ��ʹ��˶ԡ�
+        # 缺少行业时无法确认通用阈值适用性，保留金额和比率供核对。
         debt_status = "missing"
         capex_status = "missing"
     capex_ratio = capex_sum / profit_sum if capex_sum is not None and profit_sum is not None and profit_sum > 0 else None
@@ -208,21 +208,21 @@ def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
     annual_status = "missing" if annual_profit is None else "ok" if fresh(annual) else "stale"
     statuses = [debt_status, capex_status, annual_status, cumulative_status]
     status = "missing" if not any(frames.values()) else "stale" if "stale" in statuses else "ok" if all(s in ("ok", "not_applicable", "invalid") for s in statuses) else "partial"
-    notes = ["���ʱ���ֻ֧�ǲ���������������֤�������������ơ�",
-             "�۷ǹ�ĸ���������Ѻ��鹫��汾չʾ������������NPCUTԭֵ���汾������ʱ����ȱʧ��",
-             "�۷ǹ���汾���鰴�����¼����Ӧ�̹�����δ�������顣"]
+    notes = ["低资本开支只是财务竞争力线索，不证明持续竞争优势。",
+             "扣非归母净利润以已核验公告版本展示，并保留新浪NPCUT原值；版本待核验时保留缺失。",
+             "扣非公告版本核验按财年记录；供应商公告日未独立核验。"]
     if debt_exempt:
-        notes.append("��ҵծ������ã�������Ʒֻ�Ԥ����")
+        notes.append("行业债务项不适用，不参与计分或预警。")
     if financial:
-        notes.append("������ҵ�ʱ���֧����ã�������Ʒֻ�Ԥ����")
+        notes.append("金融行业资本开支项不适用，不参与计分或预警。")
     if not industry.strip():
-        notes.append("��ҵ����ȱʧ��ծ����ʱ���֧ͨ�ñ�׼�����Դ����飬�ݲ�����Ʒֻ�Ԥ�����������˶ԡ�")
+        notes.append("行业归属缺失，债务和资本开支通用标准适用性待核验，暂不参与计分或预警；金额保留供核对。")
     if not complete_profit or not complete_capex:
-        notes.append("���꾻������ʱ���֧ȱ���������ۼƱ����޷����飻������ȱ�ꡣ")
+        notes.append("五年净利润或资本开支缺少完整金额，累计比例无法核验；不跳过缺年。")
     if debt_status == "missing" and industry.strip():
-        notes.append("���ºϲ���ծ��Ȩ����ȱʧ��ծ��ָ���޷����顣")
+        notes.append("最新合并负债或权益金额缺失，债务指标无法核验。")
     if status == "stale":
-        notes.append("ʵ�ʻ�ȡʱ��򱨸���δͨ�����ʶȺ��飬�����ָ�겻����Ʒֺ�ȷ����Ԥ����")
+        notes.append("实际获取时间或报告期未通过新鲜度核验，相关新指标不参与计分和确定性预警。")
     return {"status": status, "source": SOURCE, "currency": "CNY", "unit": "yuan", "statement_scope": "consolidated",
             "fetched_at": min(fetched) if fetched else None, "source_updated_at": max(updated) if updated else None,
             "window": {"start_year": window[0], "end_year": end, "years": window}, "years": years,

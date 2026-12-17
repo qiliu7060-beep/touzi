@@ -1,4 +1,4 @@
-"""�������ζ��ᡢ���ɽ���Ԥ�㡢ԭ�Ӿۺ��뷢����ȷ���Իع顣"""
+"""收盘批次冻结、个股进程预算、原子聚合与发布的确定性回归。"""
 from datetime import datetime
 import json
 from pathlib import Path
@@ -54,7 +54,7 @@ class CloseBatchTests(unittest.TestCase):
             self.assertIn(codes[0],failures)
             entries[codes[1]]["financial_analysis"]["metrics"]["debt_equity"]["fetched_at"]="2026-10-22T17:22:59+08:00"
             atomic_json(root/'results/0/batch.json',result)
-            with self.assertRaisesRegex(ValueError,'����90%'):assemble(root/'input',root/'results',root/'refused',now=datetime.fromisoformat(BUILT))
+            with self.assertRaisesRegex(ValueError,'不足90%'):assemble(root/'input',root/'results',root/'refused',now=datetime.fromisoformat(BUILT))
             self.assertFalse((root/'refused/close-scores.json').exists())
 
     def test_prepare_refuses_intraday_before_touching_sources(self):
@@ -71,7 +71,7 @@ class CloseBatchTests(unittest.TestCase):
             network.assert_not_called()
 
     def test_prepare_freezes_all_701_eligible_codes_not_top300(self):
-        universe = pd.DataFrame([dict(code=f'{i:06d}', name=f'��ҵ{i}', industry='����ҵ',
+        universe = pd.DataFrame([dict(code=f'{i:06d}', name=f'企业{i}', industry='制造业',
                                  price=10., pe_ttm=10., pb=1.) for i in range(1, 703)])
         quotes = universe.iloc[:701].copy()
         quotes['quote_ts'] = pd.Timestamp('2026-10-26 16:15:00')
@@ -109,7 +109,7 @@ class CloseBatchTests(unittest.TestCase):
     def test_real_clock_advances_after_slow_quote_request_but_fixed_clock_does_not(self):
         start = datetime(2026, 10, 26, 16, 8, 30, tzinfo=TZ)
         returned = datetime(2026, 10, 26, 16, 10, tzinfo=TZ)
-        universe = pd.DataFrame([dict(code='000001', name='����������', industry='����ҵ',
+        universe = pd.DataFrame([dict(code='000001', name='慢请求样本', industry='制造业',
                                      price=10., pe_ttm=10., pb=1.)])
         quotes = universe.copy()
         quotes['quote_ts'] = pd.Timestamp('2026-10-26 16:09:30')
@@ -127,8 +127,8 @@ class CloseBatchTests(unittest.TestCase):
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8'))
             self.assertEqual(context['quote_times']['000001'], '2026-10-26T16:09:30+08:00')
             self.assertEqual(context['prepared_at'], returned.isoformat())
-            # ��ʽ�̶�ʱ���£���ͬ����ȷʵ��δ��������ܾ����Ƿſ���֤��
-            with self.assertRaisesRegex(ValueError, '��ʵ��������/ʱ�串�ǲ���'):
+            # 显式固定时刻下，相同报价确实在未来，仍须拒绝而非放宽验证。
+            with self.assertRaisesRegex(ValueError, '真实收盘日期/时间覆盖不足'):
                 prepare(folder, previous={}, now=start)
 
     def test_assemble_counts_partial_failure_and_preserves_previous_on_missing_batch(self):
@@ -144,13 +144,13 @@ class CloseBatchTests(unittest.TestCase):
             for i in range(2):
                 part_codes = codes[i * 5:(i + 1) * 5]
                 atomic_json(root / f'results/{i}/batch.json', dict(batch=i, score_date='2026-10-23',
-                  entries={c: entries[c] for c in part_codes if c in entries}, failures={c: '����ȱʧ' for c in part_codes if c not in entries},
+                  entries={c: entries[c] for c in part_codes if c in entries}, failures={c: '数据缺失' for c in part_codes if c not in entries},
                   diagnostics={part_codes[0]: [{'stage': 'fin', 'state': 'start', 'offset_ms': 10}]}))
             manifest = assemble(root / 'input', root / 'results', root / 'output', now=datetime.fromisoformat(BUILT))
             self.assertEqual(manifest['universe']['failed'], 1)
             self.assertEqual(manifest['universe']['scored'], 9)
             validate_folder(root / 'output')
-            # �������ֻ��������ҵartifact�����ܽ��빫��manifest���Ƭ��
+            # 批次诊断只能留在作业artifact，不能进入公开manifest或分片。
             self.assertNotIn('diagnostics', manifest)
             for asset in (root / 'output').rglob('*.json'):
                 self.assertNotIn('"diagnostics"', asset.read_text(encoding='utf-8'))
