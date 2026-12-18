@@ -6,6 +6,18 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/update-site.yml'
+      - '.github/workflows/investment-context.yml'
+      - 'scripts/build_investment.py'
+      - 'scripts/publish_investment.py'
+      - 'touzi/investment.py'
+      - 'touzi/macro_context.py'
+      - 'touzi/regime.py'
+      - 'tests/test_investment.py'
+      - 'tests/test_publish_investment.py'
+      - 'tests/test_macro_context.py'
+      - 'tests/test_macro_inputs.py'
+      - 'tests/test_macro_display.py'
+      - 'tests/test_weekly_macro.py'
       - 'touzi/plans.py'
       - 'touzi/portfolio.py'
       - 'touzi/tracker.py'
@@ -104,8 +116,8 @@ jobs:
           restore-keys: |
             touzi-data-v1-
 
-      - name: Check weekly macro reuse
-        run: python tests/test_weekly_macro.py
+      - name: Check production macro gate and weekly reuse
+        run: python -m unittest tests.test_investment tests.test_publish_investment tests.test_macro_context tests.test_macro_inputs tests.test_macro_display tests.test_weekly_macro
 
       - name: Check holding sell decisions
         run: |

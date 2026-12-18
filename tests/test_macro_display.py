@@ -1,9 +1,11 @@
 """宏观模板标记必须隔离当前宏观、历史报告和私人持仓区域。"""
 from copy import deepcopy
+from fnmatch import fnmatchcase
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+import re
 import sys
 import unittest
 
@@ -34,6 +36,7 @@ class MarkerParser(HTMLParser):
         super().__init__()
         self.records = []
         self.stack = []
+        self.text_nodes = []
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
@@ -47,6 +50,9 @@ class MarkerParser(HTMLParser):
             if self.stack[i][0] == tag:
                 del self.stack[i:]
                 return
+
+    def handle_data(self, data):
+        self.text_nodes.append((data, list(self.stack)))
 
     def marked(self, key):
         return [item for item in self.records if key in item[1]]
@@ -109,13 +115,46 @@ class MacroTemplateTests(unittest.TestCase):
         self.assertIn('id="sec-macro"', current)
         self.assertNotIn('id="sec-macro" data-macro-history', current)
         self.assertIn('id="sec-macro" data-macro-history', report)
-        self.assertIn("完整历史快照和原始日期", report)
+        # 验证原快照归属和日期，而不是把可调整的说明文案当成数据合同。
+        report_parser = MarkerParser(report)
+        history = [attrs for _, attrs, _ in report_parser.records if attrs.get("id") == "sec-macro"]
+        self.assertEqual(len(history), 1)
+        self.assertIn("data-macro-history", history[0])
+        historical_text = "".join(text for text, ancestors in report_parser.text_nodes
+                                  if any(parent.get("id") == "sec-macro" for _, parent in ancestors))
+        self.assertIn("2026-10-12", historical_text)
+        self.assertIn("48.5", historical_text)
+        report_values = report_parser.marked("data-macro-rule-value")
+        self.assertEqual(len(report_values), 5)
+        self.assertTrue(all(any(parent.get("id") == "sec-macro" and "data-macro-history" in parent
+                                     for _, parent in ancestors)
+                            for _, _, ancestors in report_values))
         parser = MarkerParser(current)
         for _, attrs, ancestors in parser.records:
             if attrs.get("id") in {"old-backtest", "old-policy"}:
                 self.assertFalse(any("data-macro-current" in parent for _, parent in ancestors))
         self.assertIn("政策原日期", report)
         self.assertIn("历史原结果", report)
+
+
+class MacroProductionGateTests(unittest.TestCase):
+    def test_ordinary_source_ci_covers_production_macro_gate_and_triggers(self):
+        production = (ROOT / ".github/workflows/investment-context.yml").read_text(encoding="utf8")
+        ordinary = (ROOT / ".github/workflows/update-site.yml").read_text(encoding="utf8")
+        # 使用实际生产命令为权威；未来新增预检模块时，普通CI也必须同步覆盖。
+        commands = re.findall(r"run: python -m unittest ([^\n]+)", production)
+        self.assertEqual(len(commands), 1)
+        modules = set(commands[0].split())
+        ordinary_commands = [set(command.split()) for command in
+                             re.findall(r"run: python -m unittest ([^\n]+)", ordinary)]
+        self.assertIn(modules, ordinary_commands)
+        ordinary_paths = re.findall(r"^\s+- '([^']+)'$", ordinary, re.MULTILINE)
+        production_paths = re.findall(r"^\s+- '([^']+)'$", production, re.MULTILINE)
+        required = set(production_paths) | {module.replace(".", "/") + ".py" for module in modules}
+        for path in required:
+            with self.subTest(path=path):
+                self.assertTrue(any(fnmatchcase(path, pattern) for pattern in ordinary_paths),
+                                "普通源码CI未覆盖宏观生产依赖：" + path)
 
 
 if __name__ == "__main__":
