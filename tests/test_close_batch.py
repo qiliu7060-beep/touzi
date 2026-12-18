@@ -58,6 +58,80 @@ class CloseBatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'不足90%'):assemble(root/'input',root/'results',root/'refused',now=datetime.fromisoformat(BUILT))
             self.assertFalse((root/'refused/close-scores.json').exists())
 
+    def test_close_worker_reserves_financial_cache_age_without_changing_default(self):
+        from scripts.close_batch import worker
+        from touzi.screener import Screener
+        fake = SimpleNamespace(_fetch_one=lambda _: {"statements": {"lrb": pd.DataFrame([{"x": 1}])}},
+                               score_one=lambda *args: SimpleNamespace(total=80))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            atomic_json(root / "context.json", {"prepared_at": BUILT, "universe": [],
+                        "div_summary": {}, "bond": 2, "eligible": [{"code": "000001"}],
+                        "quote_times": {"000001": QUOTE}, "macro_score": 50})
+            with patch("scripts.close_batch.bound_http"), patch("touzi.screener.Screener", return_value=fake), \
+                 patch("scripts.close_batch.public_entry", return_value={"code": "000001"}):
+                worker(root, "000001", root / "entry.json")
+        self.assertEqual(fake.statement_cache_ttl_days, 20 / 24)
+        # 使用实际getter，证明仅正式worker覆写缓存读取策略，其他调用仍是原1天。
+        for override, expected in ((None, 1), (fake.statement_cache_ttl_days, 20 / 24)):
+            screener = object.__new__(Screener)
+            screener.cfg = load_config()
+            screener.ttls, screener.cache, screener.proxy = {"history": 1, "fund": 1}, None, None
+            if override is not None:
+                screener.statement_cache_ttl_days = override
+            with patch("touzi.screener.fetch_valuation_history", return_value=pd.DataFrame()), \
+                 patch("touzi.screener.fetch_dividend_detail", return_value=pd.DataFrame()), \
+                 patch("touzi.screener.fetch_financial_indicators", return_value=pd.DataFrame()), \
+                 patch("touzi.screener.fetch_financial_statements", return_value={}) as statements:
+                screener._fetch_one("000001")
+                self.assertEqual(statements.call_args.kwargs["ttl_days"], expected)
+
+    def test_close_refreshes_near_expiry_statements_and_keeps_actual_source_time(self):
+        import io
+        from datetime import timedelta
+        from touzi.util import Cache
+        from touzi.data.financial import fetch_financial_statements, analyze_financials, AMOUNTS
+        from scripts.close_batch import validate_entry_financial_age
+        now = datetime.fromisoformat(BUILT)
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+        old = now - timedelta(hours=23, minutes=50)
+        with tempfile.TemporaryDirectory() as folder, patch("touzi.util.datetime", Clock), \
+             patch("touzi.data.financial.datetime", Clock):
+            cache = Cache(folder)
+            for source in AMOUNTS:
+                key = "statements_v1_000001_" + source
+                frame = pd.DataFrame([{"report_date": "2025-12-31", "fetched_at": old.isoformat(),
+                                       "source_updated_at": None, "total_equity": 100, "total_liabilities": 20}])
+                cache.put(key, frame)
+                _, meta = cache._key_path(key)
+                value = json.loads(meta.read_text(encoding="utf8"))
+                value["saved_at"] = old.isoformat()
+                meta.write_text(json.dumps(value), encoding="utf8")
+            with patch("touzi.data.financial.urllib.request.urlopen") as network:
+                original = fetch_financial_statements("000001", cache)
+                network.assert_not_called()
+            self.assertEqual(original["fzb"].iloc[0]["fetched_at"], old.isoformat())
+            def response(url, **kwargs):
+                source = next(k for k in AMOUNTS if "source=" + k in url)
+                items = [{"item_field": aliases[0], "item_value": 100} for aliases in AMOUNTS[source].values()]
+                return io.BytesIO(json.dumps({"result": {"data": {"report_list": {"20251231": {
+                    "rCurrency": "CNY", "rType": "合并期末", "data": items}}}}}).encode())
+            with patch("touzi.data.financial.urllib.request.urlopen", side_effect=response) as network:
+                refreshed = fetch_financial_statements("000001", cache, ttl_days=20 / 24)
+                self.assertEqual(network.call_count, 3)
+            fresh = analyze_financials(refreshed, "制造业", as_of=now)
+            fresh_time = datetime.fromisoformat(fresh["metrics"]["debt_equity"]["fetched_at"])
+            self.assertGreaterEqual(fresh_time, now)
+            self.assertEqual(fresh["metrics"]["debt_equity"]["status"], "ok")
+            validate_entry_financial_age({"financial_analysis": fresh}, now + timedelta(minutes=30))
+            old_entry = {"financial_analysis": {"metrics": {"debt_equity": {
+                "status": "ok", "fetched_at": old.isoformat()}}}}
+            with self.assertRaises(ValueError):
+                validate_entry_financial_age(old_entry, now + timedelta(minutes=30))
+
     def test_prepare_refuses_intraday_before_touching_sources(self):
         with patch('scripts.close_batch.prior_manifest') as source:
             self.assertFalse(prepare('unused', now=datetime(2026, 10, 26, 14, 59, tzinfo=TZ))["run"])

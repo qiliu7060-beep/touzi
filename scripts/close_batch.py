@@ -424,6 +424,8 @@ def worker(folder, code, output):
     screener = Screener(cfg, cache=Cache(cfg.resolve(cfg.general.get("cache_dir", "data_cache"))),
                         as_of=pd.Timestamp(context["prepared_at"]).tz_convert(TZ).tz_localize(None))
     screener.capture_live_inputs = False
+    # 提前刷新临近24小时的三表缓存，为全池评分与组装留余量；发布仍严格核验24小时。
+    screener.statement_cache_ttl_days = 20 / 24
     screener.diagnostic = diagnostic
     screener._universe = pd.DataFrame(context["universe"])
     screener._div_summary = context["div_summary"]
