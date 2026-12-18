@@ -7,7 +7,7 @@
   "test-close-browser.mjs": "c9561970a6bcec01687245570ee5d02f937a9c4da152ac41cafafc038933304e",
   "test-macro-context.mjs": "26fd24b4c047894c8a6639455bc8466dff32daa2c13520fb0491684850474e55",
   "macro-context-fixture.json": "52f8a3aa3654ac4d3adc17e9f3e2bbe78571a7466f7a2cf7438c13651e976ca9",
-  "test-market-environment.mjs": "9d2a643672127531c7e5463667e07494d1adccf364748f170b7cfe4a24423448",
+  "test-market-environment.mjs": "58c8777928e2b07db2db591e8131abcc769bf4b179d22814d761ce0ce72f6be1",
   "market-environment-fixture.json": "b7ea89dfcbbe22b16041afac8f3de08114462590680200b650389a0471c79ba0",
   "test-holding-policy.mjs": "8f6ca0881730a8fd7dafc77baa8777b94aaf246ffb27ec22fe909ec470b26a18",
   "test-holding-policy-browser.mjs": "018701bfb1406e31e856c4d1b822e36be1d5f1748a063bd8852e541b220afe2c",

@@ -20,6 +20,55 @@ for (const change of [x => x.evidence.breadth.coverage = null, x => x.evidence.b
 for (const status of [301,302,303,307,308,500]) await assert.rejects(api.readMarketReferenceResponse(new Response(null, {status})));
 await assert.rejects(api.readMarketReferenceResponse(new Response('x'.repeat(65537))));
 await assert.rejects(api.readMarketReferenceResponse(new Response('{broken')));
+
+// 综合证据是解释层，不能改写严格分类或根据宏观分推标签。
+const assessmentSample = structuredClone(fixture);
+assessmentSample.status='undetermined';assessmentSample.classification={candidate:null,candidates:[],reasons:[],missing:[]};
+Object.assign(assessmentSample.evidence.indices.large,{close:3992.542,ma20:4003.2378,ma60:4119.621616666666,return20:.0019328254,volume_ratio:.74950388,trend:'mixed'});
+Object.assign(assessmentSample.evidence.indices.small,{close:6203.242,ma20:6040.2276,ma60:6537.500533333334,return20:.044510087,volume_ratio:.78166158,trend:'mixed'});
+Object.assign(assessmentSample.evidence.breadth,{advancing_ratio:2726/5577,declining_ratio:2615/5577});
+const preserved=JSON.stringify(assessmentSample), mixed=api.marketAssessment(assessmentSample);
+assert.equal(mixed.primary,'choppy');assert.match(mixed.title,/缩量.*小盘相对偏强/);
+assert.match(mixed.opposing.join('；'),/超过3%/);assert.equal(JSON.stringify(assessmentSample),preserved);
+assert.deepEqual(api.marketAssessment({...assessmentSample,macro_score:0}),api.marketAssessment({...assessmentSample,macro_score:100}));
+assert.equal(api.marketAssessment(null),null);
+const invalid=structuredClone(assessmentSample);invalid.evidence.indices.large.ma20=null;assert.equal(api.marketAssessment(invalid),null);
+for(const value of [-1,NaN]) {const x=structuredClone(assessmentSample);x.evidence.indices.large.volume_ratio=value;assert.equal(api.marketAssessment(x),null);}
+const zeroVolume=structuredClone(assessmentSample);zeroVolume.evidence.indices.large.volume_ratio=0;assert.ok(api.marketAssessment(zeroVolume));
+const splitVolume=structuredClone(assessmentSample);splitVolume.evidence.indices.large.volume_ratio=1.3;assert.match(api.marketAssessment(splitVolume).profile,/量能分化/);
+function typical(key) {
+ const x=structuredClone(assessmentSample),i=x.evidence.indices;
+ const up={close:110,ma20:105,ma60:100,return20:.08,volume_ratio:1.3,trend:'up'};
+ const down={close:90,ma20:95,ma60:100,return20:-.08,volume_ratio:1.3,trend:'down'};
+ if(key==='broad'||key==='bear') {
+  Object.assign(i.large,key==='broad'?up:down);Object.assign(i.small,key==='broad'?up:down);
+  Object.assign(x.evidence.breadth,{advancing_ratio:key==='broad'?.8:.15,declining_ratio:key==='bear'?.8:.15});
+ } else if(key==='index') {Object.assign(i.large,up);Object.assign(i.small,down);Object.assign(x.evidence.breadth,{advancing_ratio:.3,declining_ratio:.65});}
+ else if(key==='hot_money') {Object.assign(i.large,down);Object.assign(i.small,up);Object.assign(x.evidence.breadth,{advancing_ratio:.75,declining_ratio:.2});}
+ return x;
+}
+for(const key of ['broad','bear','index','hot_money','choppy']) {
+ const x=typical(key);assert.equal(api.marketAssessment(x).primary,key,'软证据典型状态 '+key);if(key!=='choppy')x.classification={candidate:key,candidates:[key],reasons:[],missing:[]};
+ const result=api.marketAssessment(x);assert.equal(result.primary,key);assert.ok(result.response&&result.period&&result.quality);
+}
+// 微小跨线仅连续改变支持度，不让整份有效证据消失。
+for(const boundary of [.03,.8,1.1]) {
+ const x=structuredClone(assessmentSample),y=structuredClone(assessmentSample);
+ const field=boundary===.03?'return20':'volume_ratio';x.evidence.indices.small[field]=boundary-1e-7;y.evidence.indices.small[field]=boundary+1e-7;
+ const a=api.marketAssessment(x),b=api.marketAssessment(y);assert.ok(a.title&&b.title);
+ for(const key of Object.keys(a.scores))assert.ok(Math.abs(a.scores[key]-b.scores[key])<1e-4);
+}
+for(const boundary of [.55,.6]) {
+ const x=structuredClone(assessmentSample),y=structuredClone(assessmentSample);
+ x.evidence.breadth.advancing_ratio=boundary-1e-7;y.evidence.breadth.advancing_ratio=boundary+1e-7;
+ for(const key of Object.keys(mixed.scores))assert.ok(Math.abs(api.marketAssessment(x).scores[key]-api.marketAssessment(y).scores[key])<1e-4);
+}
+// 中性方向、极强量能与单边广度构造两类支持完全并列，必须显示混合而非按数组顺序取首项。
+const tied=structuredClone(assessmentSample);
+for(const i of Object.values(tied.evidence.indices))Object.assign(i,{close:100,ma20:100,ma60:100,return20:0,volume_ratio:1.4});
+Object.assign(tied.evidence.breadth,{advancing_ratio:.8,declining_ratio:.1});
+const tie=api.marketAssessment(tied);assert.equal(tie.primary,null);assert.ok(tie.leaders.length>1);assert.match(tie.title,/混合倾向/);
+
 class TextNode {
   constructor(value) { this.nodeType = 3; this.nodeValue = value; }
   get textContent() { return this.nodeValue; }
@@ -91,9 +140,11 @@ async function exerciseChoppyHint(create) {
   storage:{getItem:key=>memory.get(key)||null,setItem:(key,value)=>memory.set(key,value)},
   fetch:async()=>{if(offline)throw Error('offline');return Response.json(payload);}});
  await view.refresh();
- assert.equal(doc.getElementById('__market-candidate').textContent,'倾向鸡肋行情，待人工确认');
+ assert.match(doc.getElementById('__market-candidate').textContent,/当前判断.*鸡肋/);
+ assert.match(doc.getElementById('__market-response').textContent,/休息|轻仓|先观察/);
+ assert.match(doc.getElementById('__market-period').textContent,/等待/);
  assert.match(doc.getElementById('__market-reason').textContent,/判断依据.*0\.37.*1\.69/);
- assert.match(doc.getElementById('__market-missing').textContent,/未满足的严格条件.*中证1000.*90\.2%.*低于80%/);
+ assert.match(doc.getElementById('__market-missing').textContent,/严格条件核验/);
  assert.equal(view.state.value.status,'undetermined');
  assert.equal(view.state.value.classification.candidate,null);
  const button = doc.getElementById('__market-confirm');
@@ -101,18 +152,33 @@ async function exerciseChoppyHint(create) {
  doc.getElementById('__market-confirm-category').value='choppy';
  await button.listeners.click[0]();
  assert.equal(view.confirmations.state.items.market.category,'choppy');
- assert.equal(doc.getElementById('__market-candidate').textContent,'倾向鸡肋行情（已人工确认）');
+ assert.match(doc.getElementById('__market-confirm-state').textContent,/个人确认.*鸡肋/);
+ assert.match(doc.getElementById('__market-candidate').textContent,/当前判断.*鸡肋/);
  assert.equal(view.state.value.classification.candidate,null,'个人确认不能改写严格模型结果');
  offline = true; await view.refresh(true);
  assert.match(doc.getElementById('__market-candidate').textContent,/历史参考.*需复核/);
  assert.equal(button.disabled,true);
+ assert.match(doc.getElementById('__market-response').textContent,/等待最新合格证据/);
+ assert.doesNotMatch(doc.getElementById('__market-response').textContent,/积极参与|提高仓位/);
  offline = false;
+ const growing = structuredClone(pending);
+ growing.evidence.indices.small.return20=.044510087;growing.evidence.indices.small.volume_ratio=.78166158;
+ const gb=growing.evidence.breadth;gb.advancing=Math.floor(gb.valid*.49);gb.declining=gb.valid-gb.advancing-gb.unchanged;gb.advancing_ratio=gb.advancing/gb.valid;gb.declining_ratio=gb.declining/gb.valid;
+ payload=signed(growing);await view.refresh(true);
+ assert.match(doc.getElementById('__market-candidate').textContent,/当前判断.*鸡肋/);
+ assert.match(doc.getElementById('__market-response').textContent,/休息|轻仓/);
+ assert.match(doc.getElementById('__market-period').textContent,/等待/);
+ assert.match(doc.getElementById('__market-missing').textContent,/超过3%/);
+ assert.equal(button.disabled,true,'新软倾向不能扩大原个人确认权限');
+ assert.equal(button.hidden,true,'没有原授权候选时隐藏无选项确认入口');
+ assert.equal(view.state.value.classification.candidate,null);
  for (const change of [x=>x.evidence.indices.small.volume_ratio=1,x=>x.evidence.indices.small.return20=.031,
   x=>x.evidence.indices.small.close=x.evidence.indices.small.ma20*1.031,
   x=>{const i=x.evidence.indices.small;i.ma20=i.close*1.01;i.ma60=i.ma20*1.01;i.return20=-.01;i.trend='down';}]) {
   const other = structuredClone(pending); change(other); payload = signed(other);
   await view.refresh(true);
-  assert.equal(doc.getElementById('__market-candidate').textContent,'模型候选：待判定');
+  assert.match(doc.getElementById('__market-candidate').textContent,/当前判断/);
+  assert.doesNotMatch(doc.getElementById('__market-candidate').textContent,/待判定/);
   assert.equal(button.disabled,true);
  }
  payload = signed(pending); await view.refresh(true);
@@ -129,12 +195,17 @@ async function exercise(create, label) {
   const input=doc.getElementById('keep-input');input.value='untouched';
   await view.refresh();assert.equal(requests,1);assert.equal(doc.getElementById('__market-environment').getAttribute('data-market-snapshot'),fixture.snapshot_id);
   assert.match(doc.getElementById('__market-candidate').textContent,/普涨行情/);
+  assert.match(doc.getElementById('__market-response').textContent,/积极参与/);assert.match(doc.getElementById('__market-period').textContent,/中长线/);
   assert.match(doc.getElementById('__market-status').textContent,/2026-12-15/);assert.match(doc.getElementById('__market-evidence').textContent,/覆盖率/);
   await view.refresh();assert.equal(requests,1);assert.equal(doc.getElementById('keep-input'),input);assert.equal(input.value,'untouched');
   offline=true;await view.refresh(true);assert.match(doc.getElementById('__market-status').textContent,/历史参考/);assert.equal(view.state.value.snapshot_id,fixture.snapshot_id);
+  assert.match(doc.getElementById('__market-response').textContent,/等待最新合格证据/);assert.doesNotMatch(doc.getElementById('__market-response').textContent,/积极参与|提高仓位/);
+  assert.match(doc.getElementById('__market-period').textContent,/待当前行情更新/);assert.doesNotMatch(doc.getElementById('__market-period').textContent,/中长线/);
   offline=false;await view.refresh(true);assert.doesNotMatch(doc.getElementById('__market-status').textContent,/来源更新失败/);
   await view.confirmations.save('market',{snapshot_id:fixture.snapshot_id,as_of:fixture.as_of,confirmed_at:new Date(clock).toISOString(),category:'broad'});view.render();assert.match(doc.getElementById('__market-confirm-state').textContent,/个人确认/);
   clock=Date.parse('2026-12-16T18:10:00+08:00');view.render();assert.match(doc.getElementById('__market-confirm-state').textContent,/需复核/);
+  assert.match(doc.getElementById('__market-response').textContent,/等待最新合格证据/);assert.doesNotMatch(doc.getElementById('__market-response').textContent,/积极参与|提高仓位/);
+  assert.match(doc.getElementById('__market-period').textContent,/待当前行情更新/);
   owner='bob';view.render();assert.equal(Object.keys(view.confirmations.state.items).length,0);
  }
  const doc=createDoc('/legacy/my.html');let owner='alice',clock=initial,items={},revision=0;

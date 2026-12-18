@@ -1512,6 +1512,59 @@ function marketChoppyHint(value) {
       + '成交量为前20日均量的 ' + (index.volume_ratio * 100).toFixed(1) + '%，未满足严格条件：低于80%')
   };
 }
+
+// 解释层只综合已校验的证据，不改严格分类、个人确认或交易门槛。
+function marketAssessment(value) {
+  if (!value?.evidence?.indices || !value.evidence.breadth) return null;
+  const a = value.evidence.indices.large, b = value.evidence.indices.small, breadth = value.evidence.breadth;
+  if (![a,b].every(i => i && ['close','ma20','ma60'].every(k => Number.isFinite(i[k]) && i[k] > 0) && Number.isFinite(i.volume_ratio) && i.volume_ratio >= 0 && Number.isFinite(i.return20))
+    || !Number.isFinite(breadth.advancing_ratio) || !Number.isFinite(breadth.declining_ratio)) return null;
+  const clip = (x, lo = 0, hi = 1) => Math.min(hi,Math.max(lo,x));
+  const mean = xs => xs.reduce((sum,x) => sum+x,0)/xs.length;
+  const direction = i => mean([clip((i.close/i.ma20-1)/.03,-1,1),clip((i.ma20/i.ma60-1)/.03,-1,1),clip(i.return20/.03,-1,1)]);
+  const ta = direction(a), tb = direction(b), up = clip((breadth.advancing_ratio-.4)/.2), down = clip((breadth.declining_ratio-.4)/.2);
+  const balance = 1-clip(Math.abs(breadth.advancing_ratio-breadth.declining_ratio)/.2);
+  const activity = i => clip((i.volume_ratio-.8)/.3);
+  const scores = {
+    broad: mean([Math.max(ta,0),Math.max(tb,0),up]),
+    bear: mean([Math.max(-ta,0),Math.max(-tb,0),down]),
+    index: mean([Math.max(ta,0),clip(ta-tb),1-up]),
+    hot_money: mean([Math.max(tb,0),clip(tb-ta),up,activity(b)]),
+    choppy: mean([1-Math.abs(ta),1-Math.abs(tb),balance,1-mean([activity(a),activity(b)])])
+  };
+  const ranked = Object.keys(scores).sort((x,y) => scores[y]-scores[x]);
+  const strict = value.classification?.candidate;
+  const uniqueStrict = value.classification?.candidates?.length === 1 && MARKET_REGIME_LABELS[strict];
+  const leaders = uniqueStrict ? [strict] : ranked.filter(k => scores[ranked[0]]-scores[k] < .1);
+  const primary = leaders.length === 1 ? leaders[0] : null;
+  const weak = !uniqueStrict && (leaders.length > 1 || scores[ranked[0]] < .5);
+  const names = leaders.map(k => MARKET_REGIME_LABELS[k]);
+  const profile = [a.volume_ratio < 1 && b.volume_ratio < 1 ? '缩量' : a.volume_ratio >= 1 && b.volume_ratio >= 1 ? '量能活跃' : '量能分化',
+    a.trend === 'mixed' && b.trend === 'mixed' ? '震荡' : ta > .2 && tb > .2 ? '整体偏强' : ta < -.2 && tb < -.2 ? '整体偏弱' : '大小盘分化',
+    b.return20-a.return20 >= .03 ? '小盘相对偏强' : a.return20-b.return20 >= .03 ? '权重相对偏强' : '大小盘表现接近'].join('、');
+  const map = {
+    broad: { quality:'好行情', response:'积极参与，满足交易计划时按风险预算提高仓位；满仓属于该类型的体系说明，须遵守个人资金与止损约束', period:'中长线' },
+    index: { quality:'中性行情', response:'重点关注权重与强势方向，按计划分批参与', period:'中短线' },
+    hot_money: { quality:'中性行情（特征倾向）', response:'重点跟踪有证据的强势方向；题材、涨停与连板未核验，先观察核实', period:'中短线' },
+    choppy: { quality:'坏行情／机会偏少', response:'以休息或轻仓观察为主，减少低把握操作；已有持仓按原七条止损与计划管理', period:'等待机会，中期计划待环境改善后复核' },
+    bear: { quality:'坏行情／防守优先', response:'控制风险，以休息或轻仓为主；已有持仓按原七条止损管理', period:'等待环境改善' }
+  };
+  const selected = primary ? map[primary] : {quality:'混合行情',response:'证据交织，先观察，等待主导方向清晰',period:'等待机会'};
+  const pct = x => (x*100).toFixed(2)+'%';
+  const supporting = [profile, '上涨 '+pct(breadth.advancing_ratio)+'、下跌 '+pct(breadth.declining_ratio),
+    '沪深300近20日 '+pct(a.return20)+'、量比 '+a.volume_ratio.toFixed(2)+'；中证1000近20日 '+pct(b.return20)+'、量比 '+b.volume_ratio.toFixed(2)];
+  const opposing = [];
+  if (primary === 'choppy' && [a,b].some(i => Math.abs(i.return20) > .03)) opposing.push('个别指数20日涨跌超过3%，不是严格窄幅震荡');
+  if (primary === 'broad' && [a,b].some(i => i.volume_ratio < 1)) opposing.push('成交量未同步放大，注意趋势延续证据');
+  if (primary === 'bear' && breadth.advancing_ratio > .4) opposing.push('仍有较多上涨股票，注意反弹与分化');
+  if (primary === 'index' && b.return20 > a.return20) opposing.push('近期小盘收益仍较强，权重优势尚需观察');
+  if (leaders.includes('hot_money')) opposing.push('仅有小盘代理特征，题材集中度与连板未核验');
+  if (!uniqueStrict) opposing.push('严格模型未形成唯一结论；综合倾向是工程解释，尚未回测验证');
+  if (weak) opposing.push('多类支持接近或支持偏弱，先观察');
+  return {version:'market-assessment-engineering-v1',primary,leaders,scores,weak,profile,
+    title:(primary ? '偏向'+names[0] : '混合倾向：'+names.join('／'))+' · '+profile,
+    ...selected,response:(weak && primary ? '证据偏弱，先观察；类型一般方法：' : '')+selected.response,supporting,opposing};
+}
 function marketConfirmationChoices(value) {
   if (!value) return [];
   return value.classification.candidates.length ? value.classification.candidates : marketChoppyHint(value) ? ['choppy'] : [];
@@ -1524,8 +1577,9 @@ function createMarketResearch(doc, options) {
   if (main && /(?:^\/$|(?:^|\/)(?:index|macro)(?:\.html)?\/?$)/.test(options.path || '/')) {
     marketHost = doc.createElement('section'); marketHost.id = '__market-environment'; marketHost.className = 'card'; main.insertBefore(marketHost, main.firstChild);
     researchNode(doc, marketHost, 'h2', '', '当前市场行情');
-    for (const [key, id] of [['title','candidate'],['status','status'],['evidence','evidence'],['reason','reason'],['missing','missing']]) nodes[key] = researchNode(doc, marketHost, 'p', '__market-' + id);
+    for (const [key, id] of [['title','candidate'],['status','status'],['quality','quality'],['response','response'],['period','period'],['evidence','evidence'],['reason','reason'],['missing','missing']]) nodes[key] = researchNode(doc, marketHost, 'p', '__market-' + id);
     nodes.title.style.fontSize = '20px'; nodes.title.style.fontWeight = '700';
+    marketHost.style.fontSize = '16px'; nodes.status.style.fontSize = '14px'; nodes.response.style.fontWeight = '600';
     nodes.category = researchNode(doc, marketHost, 'select', '__market-confirm-category'); nodes.category.setAttribute('aria-label', '确认行情类别');
     nodes.confirm = researchNode(doc, marketHost, 'button', '__market-confirm', '确认本次行情'); nodes.confirm.type = 'button';
     nodes.confirmState = researchNode(doc, marketHost, 'p', '__market-confirm-state');
@@ -1574,27 +1628,26 @@ function createMarketResearch(doc, options) {
   function render() {
     confirmations.reset(); const value = state.value, fresh = value && !state.error && value.as_of === marketReferenceDay(now(), options.calendar);
     if (marketHost) {
-      const hint = marketChoppyHint(value), savedMarket = confirmations.state.items.market;
-      const hintConfirmed = fresh && savedMarket?.snapshot_id === value.snapshot_id && savedMarket.category === 'choppy';
-      let title = value ? '模型候选：' + (MARKET_REGIME_LABELS[value.classification.candidate] || '待判定') : '行情待核验';
-      if (hint) {
-        title = '倾向鸡肋行情，待人工确认';
-        if (!fresh) title = '历史参考：倾向鸡肋行情，需复核';
-        else if (hintConfirmed) title = '倾向鸡肋行情（已人工确认）';
-      }
-      nodes.title.textContent = title;
+      const assessment = marketAssessment(value);
+      nodes.title.textContent = assessment ? (fresh ? '当前判断：' : '历史参考（'+value.as_of+'），需复核：')+assessment.title : '当前行情待核验';
+      nodes.quality.textContent = assessment ? '行情性质：'+assessment.quality+(fresh ? '' : '（历史参考）') : '';
+      nodes.response.textContent = fresh && assessment ? '应对方式：'+assessment.response : '当前应对：等待最新合格证据；历史类型仅作参考';
+      nodes.period.textContent = fresh && assessment ? '适合周期：'+assessment.period : '适合周期：待当前行情更新后复核';
       nodes.status.textContent = value ? (fresh ? '最近合格收盘' : '历史参考，当前待核验') + ' · 数据日 ' + value.as_of + ' · 生成 ' + value.built_at + (state.error ? ' · ' + state.error : '') : state.error || '等待市场日终证据发布';
       if (value) {
         const b = value.evidence.breadth, i = value.evidence.indices;
         nodes.evidence.textContent = '上涨 ' + b.advancing + ' / 下跌 ' + b.declining + ' / 平盘 ' + b.unchanged + '；有效 ' + b.valid + ' / 样本 ' + b.total + '，当日零成交/未交易 ' + b.suspended + '，缺失 ' + b.missing + '；覆盖率 ' + (b.coverage * 100).toFixed(1) + '%。沪深300近20日 ' + (i.large.return20 * 100).toFixed(2) + '%，量比 ' + i.large.volume_ratio.toFixed(2) + '；中证1000近20日 ' + (i.small.return20 * 100).toFixed(2) + '%，量比 ' + i.small.volume_ratio.toFixed(2);
-        nodes.reason.textContent = hint ? '判断依据：两指数趋势混合、近20日涨跌及均线偏离均在3%内，且成交量低于前20日均量。' + hint.support.join('；') : value.classification.reasons.join('；');
-        nodes.missing.textContent = (hint ? '未满足的严格条件：' + hint.unmet.join('；') + '。其他证据缺项：' : '') + value.classification.missing.join('；'); marketHost.setAttribute('data-market-snapshot', value.snapshot_id);
+        nodes.reason.textContent = assessment ? '判断依据：'+assessment.supporting.join('；') : '';
+        nodes.missing.textContent = (assessment ? '反向信号：'+(assessment.opposing.join('；') || '仍需关注行情变化')+'。' : '')
+          +'严格条件核验：'+value.classification.reasons.join('；')+'。证据缺项：'+value.classification.missing.join('；');
+        marketHost.setAttribute('data-market-snapshot', value.snapshot_id);
       }
       const choices = marketConfirmationChoices(value), next = choices.join('|');
       if (signature !== next) { signature = next; nodes.category.textContent = ''; for (const id of choices) { const option = researchNode(doc, nodes.category, 'option', '', MARKET_REGIME_LABELS[id]); option.value = id; } }
+      nodes.category.hidden = !choices.length; nodes.confirm.hidden = !choices.length;
       nodes.confirm.disabled = !fresh || !choices.length || !confirmations.state.loaded || confirmations.state.busy;
       const saved = confirmations.state.items.market;
-      nodes.confirmState.textContent = confirmations.state.error || (!confirmations.state.owner ? '登录后可保存个人确认' : saved ? '个人确认：' + MARKET_REGIME_LABELS[saved.category] + ' · ' + saved.as_of + (fresh && saved.snapshot_id === value?.snapshot_id ? '（对应当前证据）' : '（需复核）') : '尚未确认本次行情');
+      nodes.confirmState.textContent = confirmations.state.error || (!confirmations.state.owner ? '登录后可保存个人确认' : saved ? '个人确认：' + MARKET_REGIME_LABELS[saved.category] + ' · ' + saved.as_of + (fresh && saved.snapshot_id === value?.snapshot_id ? '（对应当前证据）' : '（需复核）') : '人工记录（可选）：未填写');
     }
     if (priceHost) {
       const price = state.price, plan = exitPlan(), current = freshPrice();

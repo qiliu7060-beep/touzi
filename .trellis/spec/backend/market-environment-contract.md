@@ -45,3 +45,7 @@ Python覆盖五类谓词、精确等号、冲突、缺样本、停牌和完整�
 
 错误是在已有宏观分数上加五个文字标签。正确是独立收集收盘市场证据、按可解释工程规则输出候选、保留源时间及缺项，再由共享controller一致展示。
 
+
+
+## Composite explanation and strategy display
+The shared UI assessment adds flexible tendencies and response/period descriptions without changing this strict v1 asset. See [market-assessment-contract.md](./market-assessment-contract.md). Current response is withdrawn on stale/error; original confirmation choices and personal trading gates remain unchanged.

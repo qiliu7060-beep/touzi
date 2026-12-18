@@ -5,3 +5,5 @@
 - [七条止损与个人持仓操作](./holding-policy-contract.md)
 
 - [Current macro basis for daily close](./close-current-macro-contract.md)
+
+- [Flexible market assessment and response](./market-assessment-contract.md)
