@@ -66,15 +66,22 @@ def build(now=None):
         if used:
             actual = evidence.get("fed", {}).get(key, {})
             inputs[key] = _input(key, actual, actual)
+    if "domestic" in ctx.results:
+        domestic_parts = ctx.results["domestic"].detail["parts"]
+        for key, part, meta_key in (("money_m1", "m1", "money"), ("money_m2", "m2", "money"),
+                                    ("cn_policy_rate", "policy_rate", "cn_policy_rate"),
+                                    ("cn_reserve_ratio", "reserve_ratio", "cn_reserve_ratio")):
+            inputs[key] = _input(key, domestic_parts[part], evidence.get(meta_key, {}))
     # 请求完成后才记计算时间，真实获取时间不得晚于本轮计算/构建时间。
     computed = clock().astimezone(TZ)
     bond = bond_signal(raw["bond_10y"], computed, cfg.investment, fetched_at=inputs["cn_bond_10y"]["fetched_at"])
-    result = {"schema_version": 2, "kind": "touzi-investment-v2", "formula_version": "touzi-macro-v1",
+    result = {"schema_version": 2, "kind": "touzi-investment-v2", "formula_version": getattr(ctx, "formula_version", "touzi-macro-v1"),
               "input_policy": "upstream-observed-live", "snapshot_id": "", "rule_version": "yield-trend-v1",
               "as_of": str(computed.date()), "built_at": computed.isoformat(), "trading_calendar": CALENDAR,
               "macro": {"score": macro["macro_score"], "position": macro["position"], "computed_at": computed.isoformat(), "status": "ok",
                         "regime": ctx.regime, "weights": ctx.weights,
-                        "rules": {key: {"rule": rule.name, "score": float(rule.score), "state": rule.state, "explain": rule.explain} for key, rule in ctx.results.items()},
+                        "rules": {key: {"rule": rule.name, "score": float(rule.score), "state": rule.state, "explain": rule.explain,
+                                        **({"detail": rule.detail} if key == "domestic" else {})} for key, rule in ctx.results.items()},
                         "inputs": inputs, "freshness": "source-checked"},
               "bond": bond, "errors": []}
     result["snapshot_id"] = snapshot_id(result)

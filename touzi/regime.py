@@ -50,8 +50,10 @@ from .util import piecewise_linear
 __all__ = ["MacroContext", "build_macro_context", "MACRO_KEYS"]
 
 MACRO_KEYS = ("pmi", "ppi", "fed", "cpi", "gdp")
+LIQUIDITY_KEYS = MACRO_KEYS + ("domestic",)
 
 MACRO_LABELS = {
+    "domestic": "国内资金环境（利率/准备金/M1/M2）",
     "pmi": "PMI（制造业景气）",
     "ppi": "PPI（工业品价格/盈利周期）",
     "fed": "美联储潮汐（全球流动性）",
@@ -103,10 +105,11 @@ class MacroContext:
     fed_panel: pd.DataFrame | None = None
     input_evidence: dict[str, Any] = field(default_factory=dict)
     current_series: dict[str, Any] = field(default_factory=dict)
+    formula_version: str = "touzi-macro-v1"
 
     def to_frame(self) -> pd.DataFrame:
         rows = []
-        for key in MACRO_KEYS:
+        for key in self.results:
             res = self.results.get(key)
             if res is None:
                 continue
@@ -122,6 +125,7 @@ class MacroContext:
     def as_dict(self) -> dict[str, Any]:
         return {
             "as_of": str(pd.Timestamp(self.as_of).date()),
+            "formula_version": self.formula_version,
             "macro_score": None if not np.isfinite(self.macro_score) else round(self.macro_score, 2),
             "position": None if not np.isfinite(self.position) else round(self.position, 3),
             "regime": self.regime,
@@ -152,12 +156,13 @@ def build_macro_context(
     if input_policy not in ("historical-aligned", "upstream-observed-live"):
         raise ValueError("未知宏观输入策略")
     current = input_policy == "upstream-observed-live"
+    domestic_enabled = current and float(cfg.macro_weights.get("domestic", 0)) > 0
     ttls = resolve_ttls(cfg)
     evidence: dict[str, Any] = {}
     panel = build_cn_macro_panel(cache, proxy, start=cfg.general.get("start_date"),
                                  ttl_days=0 if current else ttls["macro"],
                                  bond_ttl_days=0 if current else ttls["history"],
-                                 **({"metadata": evidence, "current": True} if current else {}))
+                                 **({"metadata": evidence, "current": True, "include_money": domestic_enabled} if current else {}))
     # 当前源已返回的实际值不套用回测的近似月度公布滞后。
     aligned = panel["raw"] if current else panel["aligned"]
     if current:
@@ -206,13 +211,26 @@ def build_macro_context(
     if fed_panel is not None and len(fed_panel):
         results["fed"] = score_fed(fed_panel, cfg, china_10y=bond_s)
 
+    if domestic_enabled:
+        from .data.domestic_liquidity import fetch_policy_operations, fetch_reserve, policy_change, reserve_change
+        from .signals.liquidity import score_domestic
+        values = {}
+        for name, fetch, evaluate in (("policy_rate", lambda: fetch_policy_operations(cache, proxy, as_of_ts, evidence.setdefault("cn_policy_rate", {})), policy_change),
+                                      ("reserve_ratio", lambda: fetch_reserve(cache, proxy, evidence.setdefault("cn_reserve_ratio", {})), reserve_change)):
+            try:
+                values[name] = evaluate(fetch(), as_of_ts)
+            except Exception as exc:
+                log.warning("国内资金%s未核验：%s", name, type(exc).__name__)
+                values[name] = {"status": "missing", "score": None, "note": str(exc)}
+        results["domestic"] = score_domestic(aligned.get("money"), values["policy_rate"], values["reserve_ratio"], as_of_ts)
+
     # ---------------- 加权合成：缺失项不按 0 计，而是在可用项之间重新归一 ----------------
     raw_weights = dict(cfg.macro_weights)
     total_w = 0.0
     acc = 0.0
     used: dict[str, float] = {}
     unavailable: list[str] = []
-    for key in MACRO_KEYS:
+    for key in LIQUIDITY_KEYS if domestic_enabled else MACRO_KEYS:
         res = results.get(key)
         w = float(raw_weights.get(key, 0.0))
         if res is None or not np.isfinite(res.score) or w <= 0:
@@ -222,6 +240,8 @@ def build_macro_context(
         total_w += w
         used[key] = w
     macro_score = (acc / total_w) if total_w > 0 else float("nan")
+    if domestic_enabled and "domestic" in unavailable:
+        macro_score = float("nan")
     # 把权重归一化到 1，便于报告里展示
     norm_weights = {k: v / total_w for k, v in used.items()} if total_w > 0 else {}
     for k in unavailable:
@@ -243,6 +263,7 @@ def build_macro_context(
         fed_panel=fed_panel,
         input_evidence=evidence,
         current_series=aligned if current else {},
+        formula_version="touzi-macro-v2-liquidity" if domestic_enabled else "touzi-macro-v1",
     )
     log.info("宏观背景分 %.1f → 目标仓位 %.0f%%（%s）", macro_score, position * 100, ctx.regime)
     return ctx

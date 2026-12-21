@@ -139,6 +139,7 @@ def _weekly_macro(cache: Cache, build, now: datetime | None = None):
                     position=float(data["position"]), regime=data["regime"],
                     staleness=data.get("staleness") or {},
                     unavailable=data.get("unavailable") or [],
+                    formula_version=data.get("formula_version", "touzi-macro-v1"),
                 )
         except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
             print("      宏观周快照损坏，重新计算")
@@ -171,8 +172,13 @@ def run_once(cfg, args, cache: Cache, proxy: str | None, out_dir: Path) -> dict:
     macro = None
     if not args.skip_macro:
         print("[1/5] 计算宏观背景分与目标仓位 …")
-        build_macro = lambda: build_macro_context(cfg, cache=cache, proxy=proxy, as_of=as_of)
         weekly_macro = bool(getattr(args, "weekly_macro", False))
+        # 当前实时决策使用含国内资金的新公式；历史及显式周快照仍保留旧研究口径。
+        current_inputs = is_live(cfg) and not args.as_of and not weekly_macro
+        build_macro = lambda: build_macro_context(
+            cfg, cache=cache, proxy=proxy, as_of=as_of,
+            input_policy="upstream-observed-live" if current_inputs else "historical-aligned",
+        )
         macro = _weekly_macro(cache, build_macro) if weekly_macro else build_macro()
         (out_dir / "macro_context.json").write_text(
             json.dumps(macro.as_dict(), ensure_ascii=False, indent=2, default=str), encoding="utf-8"

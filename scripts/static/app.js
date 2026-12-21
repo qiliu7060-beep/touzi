@@ -345,9 +345,73 @@ function updatePickFinancialColumns(doc, entries, modeFor) {
 function sortCloseIndex(index) {
   const actions = ['建仓', '接近建仓', '观望', '回避', '候选', '待核验'];
   const rank = action => { const value = actions.indexOf(action); return value < 0 ? actions.length : value; };
+  const grade = item => ['A+','A','B','C','D'].includes(item.grade) ? ['A+','A','B','C','D'].indexOf(item.grade) : Number.isFinite(item.total) ? item.total >= 80 ? 0 : item.total >= 72 ? 1 : item.total >= 62 ? 2 : item.total >= 50 ? 3 : 4 : 5;
+  const complete = item => item.capital_status === 'ok' && Number.isFinite(item.capital_score);
   return index.slice().sort((left, right) => rank(left.action) - rank(right.action)
+    || grade(left) - grade(right)
+    || Number(complete(right)) - Number(complete(left))
+    || (complete(left) && complete(right) ? right.capital_score - left.capital_score : 0)
     || (Number.isFinite(right.total) ? right.total : -Infinity) - (Number.isFinite(left.total) ? left.total : -Infinity)
     || (left.code < right.code ? -1 : left.code > right.code ? 1 : 0));
+}
+
+// 共享公开资金合同；缺失能力保持未知，不能将部分分项归一化成完整资金分。
+function validateCapitalIndex(item) {
+  if (item.capital_status === undefined && item.capital_score === undefined) return;
+  if (!['ok','partial','unavailable'].includes(item.capital_status)
+    || (item.capital_status === 'ok' ? !Number.isFinite(item.capital_score) || item.capital_score < 0 || item.capital_score > 100 : item.capital_score !== null)) throw new Error('资金索引未通过核验');
+}
+function validateCapitalAnalysis(entry, item, day, builtAt) {
+  validateCapitalIndex(item);
+  const analysis = entry.capital_analysis;
+  if (analysis === undefined) {
+    if (item.capital_status !== undefined) throw new Error('资金能力与索引不一致');
+    return;
+  }
+  if (!analysis || analysis.schema_version !== 1 || analysis.rule_version !== 'capital-ranking-v1'
+    || !['ok','partial','unavailable'].includes(analysis.status) || analysis.as_of !== day
+    || !Array.isArray(analysis.missing) || !analysis.missing.every(x => typeof x === 'string' && x.length <= 2000)
+    || !analysis.parts || !analysis.evidence) throw new Error('资金评估格式或日期未通过核验');
+  const weights = {volume_direction:.30,volume_activity:.10,households:.25,holder_change:.25,holder_continuity:.10};
+  let total = 0, known = 0;
+  for (const [key, weight] of Object.entries(weights)) {
+    const part = analysis.parts[key];
+    if (!part || part.weight !== weight || !['ok','missing'].includes(part.status)
+      || typeof part.note !== 'string' || part.note.length > 5000
+      || (part.status === 'ok' ? !Number.isFinite(part.score) || part.score < 0 || part.score > 100 : part.score !== null)) throw new Error('资金分项未通过核验');
+    if (part.status === 'ok') { known++; total += part.score * weight; }
+  }
+  if (analysis.status === 'unavailable' && known !== 0 || analysis.status === 'partial' && known === 0
+    || analysis.status === 'ok' && analysis.missing.length || analysis.status !== 'ok' && !analysis.missing.length) throw new Error('资金状态与缺项不一致');
+  if (analysis.status === 'ok' ? known !== 5 || !Number.isFinite(analysis.score) || Math.abs(total-analysis.score) > .011
+    : analysis.score !== null || known === 5) throw new Error('资金总分与覆盖不一致');
+  if (item.capital_status !== analysis.status || item.capital_score !== analysis.score) throw new Error('资金明细与索引不一致');
+  const limit=Date.parse(builtAt || day+'T23:59:59+08:00');
+  const validDay=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value+'T12:00:00Z')) && new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
+  for (const [source,keys] of Object.entries({prices:['volume_direction','volume_activity'],households:['households'],holders:['holder_change','holder_continuity']})) {
+    if (!keys.some(key=>analysis.parts[key].status==='ok')) continue;
+    const evidence=analysis.evidence[source], fetched=Date.parse(evidence?.fetched_at);
+    if (!evidence || typeof evidence.source!=='string' || !evidence.source || !['network','cache'].includes(evidence.fetch_status)
+      || !Number.isFinite(fetched) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(evidence.fetched_at)
+      || fetched>limit+60000 || limit-fetched>7*86400000 || !Array.isArray(evidence.rows) || !evidence.rows.length) throw new Error('资金来源证据缺失或已过期');
+    for (const row of evidence.rows) {
+      const report=source==='prices'?row.date:row.report_date;
+      if (!validDay(report) || report>day
+        || source!=='prices' && (typeof row.disclosed_at!=='string' || !validDay(row.disclosed_at.slice(0,10)) || row.disclosed_at.slice(0,10)<report || row.disclosed_at.slice(0,10)>day)) throw new Error('资金报告或披露时点未通过核验');
+    }
+  }
+
+}
+
+function closeCapitalEvidenceHTML(entry) {
+  const a = entry?.capital_analysis;
+  if (!a) return '<p>资金待评估：此历史评分未提供资金能力。</p>';
+  const labels = {volume_direction:'20日量价方向',volume_activity:'相对量能与拥挤',households:'股东户数',holder_change:'可比流通股东变化',holder_continuity:'连续持有'};
+  return '<p>独立资金评估：' + (a.status === 'ok' ? closeEscape(a.score.toFixed(2)) + ' / 100' : '待评估（资料不完整）')
+    + ' · 截至 ' + closeEscape(a.as_of) + '；不改变基本面总分或建仓底线。</p><ul>'
+    + Object.entries(labels).map(([key,label]) => { const p=a.parts?.[key]; return '<li>'+label+'：'+(p?.status === 'ok' ? closeEscape(p.score.toFixed(2)) : '待核验')+' · '+closeEscape(p?.note || '')+'</li>'; }).join('')
+    + '</ul><p>'+closeEscape((a.missing || []).join('；'))+'</p><p>股东数据按最近已披露报告期，不代表当天增持；退出前十不等于清仓。</p>'
+    + '<details><summary>资金来源与报告期证据</summary><pre>'+closeEscape(JSON.stringify(a.evidence,null,2))+'</pre></details>';
 }
 
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
@@ -448,6 +512,7 @@ function validateCloseBrowserPayload(payload, now) {
       throw new Error('收盘评分索引未通过核验');
     }
     seen.add(item.code);
+    validateCapitalIndex(item);
   });
   const universe = payload.universe || {};
   if (!['market_total','eligible_total','attempted','scored','failed','excluded'].every(key => Number.isSafeInteger(universe[key]) && universe[key] >= 0)
@@ -478,6 +543,7 @@ function validateCloseBrowserPayload(payload, now) {
     validateCloseMacroBasis(payload, entry.buy_checks, entry.sell_checks);
     const item = payload.index.find(value => value.code === code);
     if (entry.total !== item.total || entry.action !== item.action) throw new Error('收盘评分明细与索引不一致');
+    validateCapitalAnalysis(entry, item, payload.score_date, payload.built_at);
     if (entry.action === '建仓' && entry.buy_checks.some(check => !check.hit || !check.known)) throw new Error('收盘建仓条件未全部通过');
   });
   return payload;
@@ -693,7 +759,7 @@ function closeSelectionEvidenceHTML(entry, snapshot) {
     + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
   const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
   return '<p title="' + closeEscape(snapshot?.macro_basis?.snapshot_id || '') + '">' + closeEscape(closeMacroText(snapshot)) + '</p><p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
-    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>'
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeCapitalEvidenceHTML(entry)
     + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；' + (snapshot?.macro_basis ? '采用上方冻结宏观批次' : '独立宏观来源版本未提供') + '）：</p><ul>'
     + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
     + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')
@@ -793,7 +859,7 @@ function createCloseSelectionView(doc, controller, options) {
       + '<form id="__close-filter"><label>搜索股票（中文名称或代码） <input id="__close-query" type="search" maxlength="80" autocomplete="off"></label> '
       + '<label>收盘建议 <select id="__close-action"><option value="">全部</option><option>建仓</option><option>接近建仓</option><option>观望</option><option>回避</option><option>候选</option></select></label> <button type="submit" class="b">搜索</button></form>'
       + '<p id="__close-page-state" class="small" role="status"></p><div class="scroll"><table><thead><tr><th>选</th><th>代码</th><th>名称</th><th>收盘建议</th><th class="close-total">收盘总分</th><th>收盘价</th><th>收盘 PE</th><th>收盘 PB</th><th>收盘股息率%</th>'
-      + '<th data-pick-financial-header="debt_equity">债务股权比率（优良&lt;0.8）</th><th data-pick-financial-header="capex_to_profit">五年资本开支÷净利润（达标&lt;25%）</th><th data-pick-buy-checks>收盘买入条件</th><th>买入价</th><th>股数</th></tr></thead><tbody id="__close-rows"></tbody></table></div>'
+      + '<th data-pick-financial-header="debt_equity">债务股权比率（优良&lt;0.8）</th><th data-pick-financial-header="capex_to_profit">五年资本开支÷净利润（达标&lt;25%）</th><th data-pick-buy-checks>收盘买入条件</th><th>买入价</th><th>股数</th><th>独立资金分</th></tr></thead><tbody id="__close-rows"></tbody></table></div>'
       + '<p><button id="__close-prev" type="button" class="b b2">上一页</button> <button id="__close-next" type="button" class="b b2">下一页</button> <span id="__close-selected" class="small"></span></p>';
     const firstCard = original[0] && original[0].closest('.card');
     if (firstCard) main.insertBefore(host, firstCard); else main.appendChild(host);
@@ -833,7 +899,7 @@ function createCloseSelectionView(doc, controller, options) {
         if (!row) {
           row = doc.createElement('tr'); row.setAttribute('data-pick', code); row.setAttribute('data-name', item.name); row.setAttribute('data-close-pick', '');
           row.innerHTML = '<td><input type="checkbox" aria-label="选择 ' + closeEscape(item.name) + '"></td><td>' + closeEscape(code) + '</td><td>' + closeEscape(item.name) + '</td>'
-            + '<td></td><td></td><td></td><td></td><td></td><td></td><td class="small" data-pick-financial="debt_equity"></td><td class="small" data-pick-financial="capex_to_profit"></td><td class="small" data-pick-buy-checks></td><td><input type="text" class="ip" aria-label="' + closeEscape(code) + ' 买入价"></td><td><input type="text" class="is" aria-label="' + closeEscape(code) + ' 股数"></td>';
+            + '<td></td><td></td><td></td><td></td><td></td><td></td><td class="small" data-pick-financial="debt_equity"></td><td class="small" data-pick-financial="capex_to_profit"></td><td class="small" data-pick-buy-checks></td><td><input type="text" class="ip" aria-label="' + closeEscape(code) + ' 买入价"></td><td><input type="text" class="is" aria-label="' + closeEscape(code) + ' 股数"></td><td data-capital-score></td>';
           const draft = state.drafts[code] || { checked: false, price: entry.price == null ? '' : Number(entry.price).toFixed(3), shares: '100' };
           row.querySelector('input[type=checkbox]').checked = draft.checked;
           row.querySelector('input.ip').value = draft.price; row.querySelector('input.is').value = draft.shares;
@@ -859,13 +925,15 @@ function createCloseSelectionView(doc, controller, options) {
       cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700;min-width:240px;width:260px;white-space:normal');
       [['total',4],['price',5],['pe',6],['pb',7],['dy',8]].forEach(([key, column]) => { cells[column].textContent = entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : key === 'total' && typeof item.total === 'number' ? item.total.toFixed(2) : '—'; });
       cells[4].title = '固定收盘评分 · ' + (snapshot && snapshot.score_date || '未知日期');
+      const capitalCell = row.querySelector('[data-capital-score]');
+      if (capitalCell) { capitalCell.textContent = item.capital_status === 'ok' && Number.isFinite(item.capital_score) ? item.capital_score.toFixed(2) : '资金待评估'; capitalCell.title = '资格及基本面评级优先，同组按完整资金分排序；缺项单列保留基本面顺序'; }
       const checks = entry && entry.buy_checks || [];
       let checkSummary = cells[11].querySelector('[data-selection-check-summary]');
       if (!checkSummary) { checkSummary = doc.createElement('span'); checkSummary.setAttribute('data-selection-check-summary', ''); cells[11].insertBefore(checkSummary, cells[11].firstChild); }
       checkSummary.textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
       row.className = row.querySelector('input[type=checkbox]').checked ? 'picked' : '';
     });
-    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
+    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，资金完整评估 ' + matches.filter(item => item.capital_status === 'ok').length + '只；第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
     doc.getElementById('__close-prev').disabled = state.page <= 1;
     doc.getElementById('__close-next').disabled = state.page * state.pageSize >= matches.length;
     // 只缓存少量离屏行；表单草稿独立按代码保存，避免浏览全市场后累积十万级DOM节点。
@@ -897,6 +965,12 @@ function createCloseSelectionView(doc, controller, options) {
 
 // 同时用于静态站、云端与确定性金额测试；不读取个人台账。
 const INVESTMENT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/investment-context.json';
+// 仅格式化展示；原始时间戳继续用于新鲜度、版本校验及悬停提示。
+function formatInvestmentTime(stamp) {
+  const milliseconds = Date.parse(stamp);
+  if (!Number.isFinite(milliseconds)) return '未知';
+  return new Date(milliseconds + 8 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+}
 function investmentAllocation(text, position, score, factor) {
   if (typeof text !== 'string' || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(text) || Number(text) > 100000000) throw new Error('请输入0至100000000元，最多两位小数');
   if (![position,score,factor].every(Number.isFinite) || position < 0 || position > 1 || score < 0 || score > 100 || ![0,.5,.75,1].includes(factor)) throw new Error('分配参数待核验');
@@ -953,7 +1027,7 @@ function createInvestmentPanel(doc, options) {
     if(!saved){status.textContent=error||'投资环境待更新；暂不生成自动投入建议。';result.textContent='股票：待核验　债基：待核验　预留现金：待计算';return;}
     let checked;try{checked=validateInvestment(saved,options.now(),options.calendar);}catch{status.textContent='历史数据待核验，暂停当前自动建议';result.textContent='股票：待核验　债基：待核验　现金：待计算';return;}
     const m=saved.macro,b=saved.bond,history=error||!checked.fresh;
-    status.textContent=(history?'历史参考，暂停当前自动建议':'当前分配参考')+' · 宏观计算 '+m.computed_at+' · 国债观测 '+b.observation_date+' · 抓取 '+b.fetched_at+(error?' · '+error:'');
+    status.textContent=(history?'历史参考，暂停当前自动建议':'当前分配参考')+' · 宏观计算（北京时间） '+formatInvestmentTime(m.computed_at)+' · 国债观测 '+b.observation_date+' · 抓取（北京时间） '+formatInvestmentTime(b.fetched_at)+(error?' · '+error:'');
     const stage={1:'正常',0.75:'谨慎',0.5:'防守',0:'暂停'};
     reason.textContent='股票建议 '+(m.position*100).toFixed(1)+'%'+(m.score<=30?'，宏观分≤30，暂停新增股票投入':'')+'；国债10年收益率 '+b.yield_pct.toFixed(4)+'%，近20/60交易日 '+String(b.delta20_bp)+' / '+String(b.delta60_bp)+'基点；债基'+stage[b.factor]+'（投入系数 '+b.factor*100+'%）。'+b.reasons.join('；')+'。收益率下降通常利好已有债券价格，不能等同基金未来回报。';
     const text=doc.getElementById('__investment-amount').value;
@@ -983,12 +1057,14 @@ function createInvestmentPanel(doc, options) {
 const INVESTMENT_CONTEXT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/investment-context-v2.json';
 const INVESTMENT_CONTEXT_MAX_BYTES = 65536;
 const MACRO_CONTEXT_MODULES = ['pmi', 'ppi', 'fed', 'cpi', 'gdp'];
-const MACRO_CONTEXT_LABELS = { pmi: 'PMI（制造业景气）', ppi: 'PPI（工业品价格/盈利周期）', fed: '美联储潮汐（全球流动性）', cpi: 'CPI（通胀速度）', gdp: 'GDP（经济增长）' };
+const MACRO_CONTEXT_LABELS = { pmi: 'PMI（制造业景气）', ppi: 'PPI（工业品价格/盈利周期）', fed: '美联储潮汐（全球流动性）', cpi: 'CPI（通胀速度）', gdp: 'GDP（经济增长）', domestic: '国内资金环境（含M1/M2）' };
 const MACRO_CONTEXT_INPUT_LABELS = {
   pmi_manufacturing: ['制造业PMI', '新浪宏观数据'], pmi_non_manufacturing: ['非制造业PMI', '新浪宏观数据'],
   cpi: ['CPI（居民消费价格）', '新浪宏观数据'], ppi: ['PPI（工业生产者价格）', '新浪宏观数据'],
   gdp: ['GDP（经济增长）', '新浪宏观数据'], cn_bond_10y: ['中国10年期国债收益率', '新浪国债数据'],
   policy_rate: ['美国短期市场利率代理', 'Yahoo市场数据'], us_10y: ['美国10年期国债收益率', 'Yahoo市场数据'],
+  money_m1: ['M1同比', '东方财富（人民银行口径）'], money_m2: ['M2同比', '东方财富（人民银行口径）'],
+  cn_policy_rate: ['央行主要政策利率', '公开市场操作数据'], cn_reserve_ratio: ['人民币全面准备金率', '东方财富准备金数据'],
   dollar: ['美元指数', 'Yahoo市场数据'], balance_sheet: ['美联储总资产', 'FRED经济数据'],
 };
 const MACRO_CONTEXT_INPUTS = {
@@ -1002,7 +1078,32 @@ const MACRO_CONTEXT_INPUTS = {
   us_10y: ['fed', 'yahoo:^TNX', 'daily'],
   dollar: ['fed', 'yahoo:DX-Y.NYB', 'daily'],
   balance_sheet: ['fed', 'fred:WALCL', 'weekly'],
+  money_m1: ['domestic','eastmoney:money-supply','monthly'], money_m2: ['domestic','eastmoney:money-supply','monthly'],
+  cn_policy_rate: ['domestic','pbc:open-market-operations','daily'], cn_reserve_ratio: ['domestic','eastmoney:reserve-requirement','event'],
 };
+
+// 国内资金必须具有全部四项证据与完整子分，不能将缺项重新归一化。
+function validateDomesticRule(rule) {
+  const weights = {policy_rate:.30,reserve_ratio:.20,m1:.25,m2:.25}, d=rule.detail;
+  if (!d || !macroContextKeys(d.sub_scores,Object.keys(weights)) || !macroContextKeys(d.weights,Object.keys(weights))
+    || !d.parts || !Array.isArray(d.missing) || d.missing.length) macroContextFail();
+  let score=0;
+  for (const [key,weight] of Object.entries(weights)) {
+    const value=d.sub_scores[key],part=d.parts[key];
+    if (d.weights[key] !== weight || !Number.isFinite(value) || value<0 || value>100 || !part || part.status !== 'ok'
+      || !Number.isFinite(part.score) || Math.abs(value-part.score)>.011) macroContextFail();
+    score += value*weight;
+  }
+  if (Math.abs(score-rule.score)>.011) macroContextFail();
+}
+function domesticRuleText(rule) {
+  const labels={policy_rate:'央行政策利率',reserve_ratio:'全面准备金率',m1:'M1增长动能',m2:'M2增长动能'};
+  return Object.entries(labels).map(([key,label]) => {
+    const part=rule.detail.parts[key];
+    return label+' '+part.score.toFixed(2)+'分（国内资金权重'+(rule.detail.weights[key]*100).toFixed(0)+'%）：'+(part.note || '');
+  }).join('；')+'。M1−M2差值与北向参与证据未额外加权。';
+}
+
 function macroContextKeys(value, names) {
   return value && !Array.isArray(value) && typeof value === 'object'
     && Object.keys(value).sort().join('|') === names.slice().sort().join('|');
@@ -1034,28 +1135,34 @@ function investmentContextProjection(value) {
 function inspectInvestmentContext(value, now, calendar) {
   if (!macroContextKeys(value, ['schema_version','kind','rule_version','formula_version','input_policy','snapshot_id','as_of','built_at','trading_calendar','macro','bond','errors'])
       || value.schema_version !== 2 || value.kind !== 'touzi-investment-v2'
-      || value.formula_version !== 'touzi-macro-v1' || value.input_policy !== 'upstream-observed-live'
+      || !['touzi-macro-v1','touzi-macro-v2-liquidity'].includes(value.formula_version) || value.input_policy !== 'upstream-observed-live'
       || !/^[a-f0-9]{64}$/.test(value.snapshot_id || '')) macroContextFail();
   const macro = value.macro;
+  const liquidity = value.formula_version === 'touzi-macro-v2-liquidity';
+  const modules = liquidity ? [...MACRO_CONTEXT_MODULES,'domestic'] : MACRO_CONTEXT_MODULES;
   if (!macroContextKeys(macro, ['score','position','computed_at','status','regime','weights','rules','inputs','freshness'])
       || macro.freshness !== 'source-checked' || !macroContextText(macro.regime, 100)
-      || !macroContextKeys(macro.weights, MACRO_CONTEXT_MODULES) || !macroContextKeys(macro.rules, MACRO_CONTEXT_MODULES)) macroContextFail();
+      || !macroContextKeys(macro.weights, modules) || !macroContextKeys(macro.rules, modules)) macroContextFail();
+  if (liquidity) { const expected={pmi:.24,ppi:.20,fed:.16,cpi:.12,gdp:.08,domestic:.20}; for (const [key,weight] of Object.entries(expected)) if (Math.abs(macro.weights[key]-weight)>1e-8) macroContextFail(); }
   const projection = investmentContextProjection(value);
   const checked = validateInvestment(projection, now, calendar);
   if (![value.built_at, macro.computed_at, value.bond.fetched_at].every(stamp => macroContextTime(stamp, now))) macroContextFail();
   let totalWeight = 0, totalScore = 0;
-  for (const key of MACRO_CONTEXT_MODULES) {
+  for (const key of modules) {
     const rule = macro.rules[key], weight = macro.weights[key];
-    if (!macroContextKeys(rule, ['rule','score','state','explain']) || !macroContextText(rule.rule, 100)
+    if (!macroContextKeys(rule, key === 'domestic' ? ['rule','score','state','explain','detail'] : ['rule','score','state','explain']) || !macroContextText(rule.rule, 100)
         || !macroContextText(rule.state, 100) || !macroContextText(rule.explain, 5000)
         || !Number.isFinite(rule.score) || rule.score < 0 || rule.score > 100
         || !Number.isFinite(weight) || weight <= 0 || weight > 1) macroContextFail();
+    if (key === 'domestic') validateDomesticRule(rule);
     totalWeight += weight; totalScore += rule.score * weight;
   }
   if (Math.abs(totalWeight - 1) > 1e-8 || Math.abs(totalScore - macro.score) > 0.011) macroContextFail();
   if (!macro.inputs || typeof macro.inputs !== 'object' || Array.isArray(macro.inputs)
       || Object.keys(macro.inputs).length > 16) macroContextFail();
   for (const id of ['pmi_manufacturing','cpi','ppi','gdp','cn_bond_10y']) if (!Object.hasOwn(macro.inputs, id)) macroContextFail();
+  if (liquidity) for (const id of ['money_m1','money_m2','cn_policy_rate','cn_reserve_ratio']) if (!Object.hasOwn(macro.inputs,id)) macroContextFail();
+  if (!liquidity && Object.values(macro.inputs).some(input => input.module === 'domestic')) macroContextFail();
   if (!['policy_rate','us_10y','dollar','balance_sheet'].some(id => Object.hasOwn(macro.inputs, id))) macroContextFail();
   let fresh = checked.fresh;
   for (const [id, input] of Object.entries(macro.inputs)) {
@@ -1158,6 +1265,19 @@ function createMacroEnvironment(doc, options) {
       } catch { return { value: investmentContextProjection(state.value), error: state.error || '历史宏观版本已超出可核验范围' }; }
     }, refreshContext: force => refresh(force) });
   function bind() {
+    // 同时兼容已发布旧 HTML，避免长说明挤压标题或时间溢出卡片。
+    if (!doc.getElementById('__macro-card-style')) {
+      const host = doc.head || doc.querySelector('main');
+      if (host) {
+        const style = macroContextElement(doc, 'style', '',
+          '[data-macro-card]{min-width:0}' +
+          '[data-macro-card] .kv{display:flex;flex-direction:column;align-items:flex-start;gap:6px}' +
+          '[data-macro-card] .kv b{flex-shrink:0}' +
+          '[data-macro-card] .kv span{overflow-wrap:anywhere}' +
+          '[data-macro-card="computed_at"] .big{font-size:20px;line-height:1.5;letter-spacing:0;overflow-wrap:normal;word-break:normal}');
+        style.setAttribute('id', '__macro-card-style'); host.appendChild(style);
+      }
+    }
     if (!overview.length && doc.querySelectorAll) {
       for (const card of doc.querySelectorAll('main .grid5 .card')) {
         const label = card.querySelector('.kv b');
@@ -1201,14 +1321,14 @@ function createMacroEnvironment(doc, options) {
         detailStatus = macroContextElement(doc, 'p', 'small muted'); detailStatus.setAttribute('role', 'status'); detail.appendChild(detailStatus);
         detailSummary = macroContextElement(doc, 'p', 'big'); detail.appendChild(detailSummary);
         const grid = macroContextElement(doc, 'div', 'grid grid5'); grid.hidden = isDataPage; detail.appendChild(grid);
-        for (const key of MACRO_CONTEXT_MODULES) {
+        for (const key of [...MACRO_CONTEXT_MODULES,'domestic']) {
           const card = macroContextElement(doc, 'section', 'card'); card.setAttribute('data-macro-rule', key);
           card.appendChild(macroContextElement(doc, 'h4', '', MACRO_CONTEXT_LABELS[key]));
           const score = macroContextElement(doc, 'p', 'big'); card.appendChild(score);
           const weight = macroContextElement(doc, 'p', 'small muted'); card.appendChild(weight);
           const status = macroContextElement(doc, 'p', 'small'); card.appendChild(status);
           const explain = macroContextElement(doc, 'p', 'small muted'); card.appendChild(explain);
-          grid.appendChild(card); rules.set(key, { score, weight, status, explain });
+          grid.appendChild(card); rules.set(key, { card, score, weight, status, explain });
         }
         const sourceBox = macroContextElement(doc, 'details', ''); sourceBox.setAttribute('data-macro-sources', 'true');
         sourceBox.appendChild(macroContextElement(doc, 'summary', '', '逐项输入：观测期、获取时间与披露时间'));
@@ -1228,12 +1348,13 @@ function createMacroEnvironment(doc, options) {
     const value = state.value, macro = value?.macro, history = !!(state.error || checked && !checked.fresh);
     state.status = !value ? state.error ? 'unavailable' : 'waiting' : history ? 'historical' : 'ok';
     const statusText = !value ? state.error || '宏观环境待核验，等待新版本'
-      : (history ? '历史参考，暂停当前自动建议' : '源已检查') + ' · 宏观计算 ' + macro.computed_at
-        + (state.error ? ' · ' + state.error : '');
+      : (history ? '历史参考，暂停当前自动建议' : '源已检查') + ' · 宏观计算（北京时间） ' + formatInvestmentTime(macro.computed_at)
+        + (state.error ? ' · ' + state.error : '') + (value?.formula_version === 'touzi-macro-v1' ? ' · 历史公式：未包含国内资金及M1/M2计分' : '');
     for (const item of overview) {
-      if (item.key === 'computed_at' && item.label) item.label.textContent = '宏观计算时间';
+      if (item.key === 'computed_at' && item.label) item.label.textContent = '宏观计算时间（北京时间）';
       item.value.textContent = !value ? '待核验' : item.key === 'score' ? macro.score.toFixed(2)
-        : item.key === 'position' ? (macro.position * 100).toFixed(1) + '%' : macro.computed_at;
+        : item.key === 'position' ? (macro.position * 100).toFixed(1) + '%' : formatInvestmentTime(macro.computed_at);
+      if (item.key === 'computed_at') item.value.setAttribute('title', macro?.computed_at || '待核验');
       if (item.note) item.note.textContent = statusText + (item.key === 'score' && macro ? ' · ' + macro.regime : '');
       item.card.setAttribute('data-macro-status', state.status);
       if (value) item.card.setAttribute('data-macro-snapshot', value.snapshot_id);
@@ -1245,10 +1366,11 @@ function createMacroEnvironment(doc, options) {
       if (value) detail.setAttribute('data-macro-snapshot', value.snapshot_id);
       for (const [key, row] of rules) {
         const rule = macro?.rules[key];
+        row.card.hidden = key === 'domestic' && !rule;
         row.score.textContent = rule ? rule.score.toFixed(2) + ' / 100' : '待核验';
-        row.weight.textContent = rule ? '权重 ' + (macro.weights[key] * 100).toFixed(1) + '%' : '';
+        row.weight.textContent = rule ? '权重 ' + (macro.weights[key] * 100).toFixed(1) + '% · 总分贡献 ' + (rule.score * macro.weights[key]).toFixed(2) : '';
         row.status.textContent = rule?.state || '等待完整宏观版本';
-        row.explain.textContent = rule?.explain || '';
+        row.explain.textContent = (rule?.explain || '') + (key === 'domestic' && rule ? '\n' + domesticRuleText(rule) : '');
       }
       for (const [id, node] of inputs) node.hidden = !macro || !Object.hasOwn(macro.inputs, id);
       if (macro) for (const [id, input] of Object.entries(macro.inputs)) {
@@ -1776,6 +1898,111 @@ function supportedPriceCode(code) {
 }
 
 
+const HR_DAY = 86400000;
+function HRkeys(x, keys) { return !!x && typeof x==='object' && !Array.isArray(x) && Object.keys(x).sort().join(',')===keys.slice().sort().join(','); }
+function HRday(x) { return typeof x==='string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && Number.isFinite(Date.parse(x)) && new Date(x).toISOString().slice(0,10)===x; }
+function HRstamp(x,now) { return typeof x==='string' && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(x) && HRday(x.slice(0,10)) && Number.isFinite(Date.parse(x)) && Date.parse(x)<=now+60000; }
+function HRprice(x) { return typeof x==='number' && Number.isFinite(x) && x>0 && x<1e6; }
+function HRvaluation(x,now) {
+  return HRkeys(x,['known','low','as_of','source','detail']) && typeof x.known==='boolean'
+    && (x.known ? typeof x.low==='boolean' && HRday(x.as_of) : x.low===null && (x.as_of===null||HRday(x.as_of)))
+    && (x.as_of===null || x.as_of<=new Date(now+28800000).toISOString().slice(0,10))
+    && typeof x.source==='string' && x.source.length<=500 && typeof x.detail==='string' && x.detail.length<=2000;
+}
+function validHoldingBaseline(x,now=Date.now()) {
+  return HRkeys(x,['code','method','snapshot_id','as_of','recorded_at','anchor_price','target20','target60','origin','position_key','valuation_at_start'])
+    && supportedPriceCode(x.code) && x.method==='trend-60-log-20-60-v1' && /^[a-f0-9]{64}$/.test(x.snapshot_id)
+    && HRday(x.as_of) && HRstamp(x.recorded_at,now) && x.as_of<=new Date(Date.parse(x.recorded_at)+28800000).toISOString().slice(0,10)
+    && [x.anchor_price,x.target20,x.target60].every(HRprice) && x.target20>x.anchor_price && x.target60>x.target20
+    && x.origin==='review' && typeof x.position_key==='string' && x.position_key.length>0 && x.position_key.length<=32768
+    && HRvaluation(x.valuation_at_start,Date.parse(x.recorded_at));
+}
+function freezeHoldingBaseline({code,target,position_key,valuation,now=Date.now()}) {
+  if(target?.schema_version!==2||target.kind!=='touzi-price-target-v2'||target.status!=='ok'||target.code!==code||target.method!=='trend-60-log-20-60-v1'||!target.plan_available
+    ||target.as_of!==HRlatest(now,MARKET_CALENDAR)||!HRstamp(target.built_at,now)||now-Date.parse(target.built_at)>7*HR_DAY
+    ||!calendarQuoteFresh({price:target.reference_price,quote_ts:target.quote_at},now,MARKET_CALENDAR)) return null;
+  const model=target.model;
+  if(!model||model.sample_days!==60||![model.slope_daily,model.volatility_daily].every(Number.isFinite)||model.slope_daily<=0||model.volatility_daily<0
+    ||![model.anchor_price,model.ma20,model.ma60].every(HRprice)||!(model.anchor_price>model.ma20&&model.ma20>model.ma60)
+    ||!Array.isArray(target.scenarios)||target.scenarios.length!==2)return null;
+  for(const horizon of [20,60]){
+    const item=target.scenarios.find(x=>x.horizon===horizon),center=model.anchor_price*Math.exp(model.slope_daily*horizon),width=model.volatility_daily*Math.sqrt(horizon);
+    if(!item||![item.price,item.low,item.high].every(HRprice)||Math.abs(item.price-Math.round(center*100)/100)>.00001
+      ||Math.abs(item.low-Math.round(center*Math.exp(-width)*100)/100)>.00001||Math.abs(item.high-Math.round(center*Math.exp(width)*100)/100)>.00001)return null;
+  }
+  const initial=HRvaluation(valuation,now)&&(!valuation.known||now-Date.parse(valuation.as_of+'T00:00:00+08:00')<=7*HR_DAY)?structuredClone(valuation):{known:false,low:null,as_of:null,source:'',detail:'建立基准时估值未核验'};
+  const result={code,method:target.method,snapshot_id:target.snapshot_id,as_of:target.as_of,recorded_at:new Date(now).toISOString(),anchor_price:target.model?.anchor_price,
+    target20:target.scenarios?.find(x=>x.horizon===20)?.price,target60:target.scenarios?.find(x=>x.horizon===60)?.price,origin:'review',position_key,valuation_at_start:initial};
+  return validHoldingBaseline(result,now)?result:null;
+}
+function HRopen(day,calendar) { return marketClock(Date.parse(day+'T16:00:00+08:00'),calendar)?.open===true; }
+function HRlatest(now,calendar) {
+  const clock=marketClock(now,calendar);if(!clock)return null;
+  let stamp=Date.parse(clock.day+'T12:00:00Z');
+  if(clock.open&&new Date(now+28800000).toISOString().slice(11,16)>='15:00')return clock.day;
+  for(let i=0;i<25;i++){stamp-=HR_DAY;const day=new Date(stamp).toISOString().slice(0,10);if(day<calendar.start)return null;if(HRopen(day,calendar))return day;}
+  return null;
+}
+function validateHoldingEvidence(x,code,now,calendar) {
+  if(!validCalendar(calendar)||!x||x.schema_version!==1||x.kind!=='touzi-holding-evidence-v1'||x.status!=='ok'||x.code!==code
+    ||x.basis!=='qfq-and-raw'||typeof x.source!=='string'||!x.source||x.as_of!==HRlatest(now,calendar)||!HRstamp(x.built_at,now)
+    ||now-Date.parse(x.built_at)>7*HR_DAY||!HRstamp(x.quote_at,now)||!Array.isArray(x.bars)||!x.bars.length||x.bars.length>400
+    ||!Array.isArray(x.errors)||x.errors.length)return false;
+  let previous='';
+  for(const bar of x.bars){if(!HRkeys(bar,['day','close','qfq_close','volume'])||!HRday(bar.day)||bar.day<=previous||bar.day>x.as_of||!HRopen(bar.day,calendar)
+    ||![bar.close,bar.qfq_close].every(HRprice)||!Number.isFinite(bar.volume)||bar.volume<0)return false;previous=bar.day;}
+  const last=x.bars.at(-1);
+  return last.day===x.as_of&&last.volume>0&&!!calendarQuoteFresh({price:last.close,quote_ts:x.quote_at},now,calendar);
+}
+function evaluateHoldingReview({code,baseline,history,calendar,now=Date.now(),valuation,macro,attainment='any-close'}) {
+  const result={expectation:{known:false,hit:null,reason:'缺少固定预测基准',elapsed:null,achieved_on:null},reason:{known:false,hit:null,reason:'建立基准时低估值理由未核验'},trend:null,suggestions:[],missing:[]};
+  const evidence=validateHoldingEvidence(history,code,now,calendar);
+  if(evidence){
+    const sample=history.bars.filter(x=>x.volume>0).slice(-60);
+    const present=new Set(history.bars.map(x=>x.day));
+    let continuous=sample.length===60;
+    if(continuous)for(let stamp=Date.parse(sample[0].day+'T12:00:00Z');stamp<=Date.parse(history.as_of+'T12:00:00Z');stamp+=HR_DAY){
+      const day=new Date(stamp).toISOString().slice(0,10);if(HRopen(day,calendar)&&!present.has(day)){continuous=false;break;}
+    }
+    if(continuous){
+      const logs=sample.map(x=>Math.log(x.qfq_close)),mean=logs.reduce((a,b)=>a+b,0)/60;
+      const slope=logs.reduce((s,v,i)=>s+(i-29.5)*(v-mean),0)/logs.reduce((s,_,i)=>s+(i-29.5)**2,0);
+      const factor=sample.at(-1).close/sample.at(-1).qfq_close,close=sample.at(-1).close;
+      const ma20=sample.slice(-20).reduce((s,x)=>s+x.qfq_close*factor,0)/20,ma60=sample.reduce((s,x)=>s+x.qfq_close*factor,0)/60;
+      result.trend={as_of:history.as_of,close,ma20,ma60,slope_daily:slope,weak:close<ma20&&ma20<ma60&&slope<=0};
+      result.suggestions.push('走势证据 '+history.as_of+'：收盘 '+close.toFixed(2)+'，MA20 '+ma20.toFixed(2)+'，MA60 '+ma60.toFixed(2)+'，日趋势 '+(slope*100).toFixed(3)+'%（对数斜率）');
+      const macroValid=macro?.known===true&&Number.isFinite(macro.score)&&macro.score>=0&&macro.score<=100&&HRday(macro.as_of)&&macro.as_of<=history.as_of&&Date.parse(history.as_of)-Date.parse(macro.as_of)<=7*HR_DAY;
+      result.suggestions.push(macroValid&&macro.score<45&&result.trend.weak?'宏观低于45分且个股走势偏弱，建议优先复核风险和仓位；此项不直接触发退出'
+        :macroValid&&macro.score<45?'宏观低于45分，但个股未形成弱势组合；信号有分歧，建议谨慎观察仓位，不因单一宏观分自动退出'
+        :result.trend.weak?'个股收盘低于20日、60日均线且趋势偏弱，建议加强风险观察'+(macroValid?'；宏观未低于45分，信号有分歧':'')
+        :'个股走势未满足弱势组合，继续观察已有止损条件');
+      if(macroValid)result.suggestions.push('宏观证据 '+macro.as_of+'：总分 '+macro.score.toFixed(1)+'/100；'+(macro.detail||'按已核验当前宏观评估'));
+      else result.missing.push('当前宏观证据待核验，不能形成宏观与走势联合建议');
+    }else result.missing.push(sample.length<60?'个股走势不足60个有效收盘':'个股走势窗口存在缺失交易日日线，不能推断连续趋势');
+  }else result.missing.push('个股收盘证据缺失、过期或未通过核验');
+  if(!validHoldingBaseline(baseline,now)||baseline.code!==code)return result;
+  const initial=baseline.valuation_at_start;
+  if(initial.known&&initial.low===true&&HRvaluation(valuation,now)&&valuation.known&&valuation.as_of>=baseline.as_of&&Date.parse(new Date(now+28800000).toISOString().slice(0,10))-Date.parse(valuation.as_of)<=7*HR_DAY)
+    result.reason={known:true,hit:!valuation.low,reason:valuation.low?'PE/PB低估值门槛仍成立：'+valuation.detail:'原低估值理由已不满足：'+valuation.detail};
+  if(!evidence){result.expectation.reason='收盘证据未核验，不能判定预期失败';return result;}
+  const anchor=history.bars.find(x=>x.day===baseline.as_of);
+  if(!anchor||Math.abs(anchor.close-baseline.anchor_price)>.011){result.expectation.reason='固定基准收盘缺失或普通价格发生修订，待核验';return result;}
+  const days=[];
+  for(let stamp=Date.parse(baseline.as_of+'T12:00:00Z')+HR_DAY;stamp<=Date.parse(history.as_of+'T12:00:00Z');stamp+=HR_DAY){
+    const day=new Date(stamp).toISOString().slice(0,10);if(day<calendar.start||day>calendar.end){result.expectation.reason='复核期超出核验日历';return result;}if(HRopen(day,calendar))days.push(day);
+  }
+  result.expectation.elapsed=days.length;
+  const first60=days.slice(0,60),rows=new Map(history.bars.map(x=>[x.day,x]));
+  if(first60.some(day=>!rows.has(day))){result.expectation.reason='复核期存在缺失日线，不能认定未达预期';return result;}
+  if(attainment!=='any-close'){result.expectation.reason='目标达标口径尚待确定';return result;}
+  const achieved=first60.find(day=>{const bar=rows.get(day);return bar.volume>0&&bar.qfq_close/anchor.qfq_close*baseline.anchor_price>=baseline.target60-.0000001;});
+  if(achieved)result.expectation={known:true,hit:false,reason:'60交易日期间已收盘达到固定目标（复权映射至基准）',elapsed:days.length,achieved_on:achieved};
+  else if(days.length>=60)result.expectation={known:true,hit:true,reason:'60个交易日已满，期间有效收盘未达到固定目标',elapsed:days.length,achieved_on:null};
+  else result.expectation={known:true,hit:false,reason:days.length>=20?'已满20交易日，仅提示进度；60日主复核尚未到期':'60交易日主复核尚未到期',elapsed:days.length,achieved_on:null};
+  return result;
+}
+
+
 const HP_LIMIT = 1e10;
 const HP_CHECKS = ['bad_market_adverse','unclear_adverse','expectation_failed','no_progress','reason_changed'];
 function HPkeys(x, keys) { return !!x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).sort().join(',') === keys.slice().sort().join(','); }
@@ -1792,8 +2019,8 @@ function validHoldingAccount(x, now=Date.now()) {
     && (x.nav===null || x.cash===null || x.cash<=x.nav) && (x.recorded_at===null ? x.nav===null&&x.cash===null : HPstamp(x.recorded_at,now));
 }
 function validHoldingPlan(x, now=Date.now()) {
-  return HPkeys(x,['schema_version','code','cycle_id','capital_base','realized_pnl','buy_reason','expectation','review_on','checks','allow_add','add_budget','available_shares','reviewed_at','position_key','fees_key','reviewed_shares'])
-    && x.schema_version===1 && supportedPriceCode(x.code) && typeof x.cycle_id==='string' && /^[A-Za-z0-9-]{1,64}$/.test(x.cycle_id)
+  return HPkeys(x,['schema_version','code','cycle_id','capital_base','realized_pnl','buy_reason','expectation','review_on','checks','allow_add','add_budget','available_shares','reviewed_at','position_key','fees_key','reviewed_shares',...(x?.schema_version===2?['automatic']:[])])
+    && [1,2].includes(x.schema_version) && (x.schema_version===1 || x.automatic===null || validHoldingBaseline(x.automatic,now)&&x.automatic.code===x.code) && supportedPriceCode(x.code) && typeof x.cycle_id==='string' && /^[A-Za-z0-9-]{1,64}$/.test(x.cycle_id)
     && HPmoney(x.capital_base,false,true) && HPmoney(x.realized_pnl,true) && typeof x.buy_reason==='string' && x.buy_reason.length<=512
     && typeof x.expectation==='string' && x.expectation.length<=512 && (x.review_on===null || HPday(x.review_on))
     && HPkeys(x.checks,HP_CHECKS) && HP_CHECKS.every(k=>x.checks[k]===null || typeof x.checks[k]==='boolean')
@@ -1863,7 +2090,11 @@ function evaluateHoldingPolicy(input) {
   const key=holdingPositionKey(lots);
   const review=!!plan&&quantityKnown&&!!plan.reviewed_at&&plan.position_key===key&&plan.fees_key===fees?.key&&plan.reviewed_shares===q;
   result.review_matches=review;
-  if(plan?.reviewed_at&&!review)result.historical_risks=HP_CHECKS.flatMap((field,i)=>plan.checks[field]===true?[{id:i+2,reviewed_at:plan.reviewed_at}]:[]);
+  const auto=plan?.schema_version===2;
+  const automaticReview=auto||input.automatic_evidence?evaluateHoldingReview({code,baseline:auto?plan.automatic:null,calendar,now,history:input.automatic_evidence?.history,valuation:input.automatic_evidence?.valuation,macro:input.automatic_evidence?.macro,attainment:'any-close'}):null;
+  result.automatic_review=automaticReview;
+  if(automaticReview)warnings.push(...automaticReview.suggestions);
+  if(plan?.reviewed_at&&!review)result.historical_risks=HP_CHECKS.flatMap((field,i)=>plan.checks[field]===true&&(!auto||![4,6].includes(i+2))?[{id:i+2,reviewed_at:plan.reviewed_at}]:[]);
   if(!review)missing.push('持仓或费率尚未确认，或已变化；请更新已实现盈亏并重新复核');
   const sellNet=priceCents=>{
     if(!validLots)return null;const gross=priceCents*q;if(!Number.isSafeInteger(gross)||gross>HP_LIMIT*100)return null;
@@ -1880,6 +2111,12 @@ function evaluateHoldingPolicy(input) {
   if(net!==null)known(7,-net*100>cost*10,'当前全部平仓净盈亏除以当前含费成本；等于10%不触发');
   for(const [i,field] of HP_CHECKS.entries()){
     const id=i+2;
+    if(auto&&[4,6].includes(id)){
+      const assessment=id===4?automaticReview.expectation:automaticReview.reason;
+      if(readReady&&review&&plan.automatic?.position_key===key&&assessment.known)known(id,assessment.hit,assessment.reason);
+      else missing.push('第'+id+'条自动复核待核验：'+(!review?'持仓/费用复核已变化':plan.automatic?.position_key!==key?'缺少与当前持仓匹配的固定基准':assessment.reason));
+      continue;
+    }
     if(review&&plan.checks[field]!==null){
       if(id===5&&plan.checks[field]===true){
         if(plan.review_on)known(5,day>=plan.review_on,day>=plan.review_on?'已到复核日且本人确认长期无行情':'本人确认无行情，但尚未到复核日');
@@ -1908,7 +2145,7 @@ function evaluateHoldingPolicy(input) {
   else if(result.historical_risks.length)result.action='历史风险待确认';
   else if(complete&&fresh&&readReady)result.action='持有';
   else if(readReady&&(rawPlan==null||plan)&&validLots&&quantityKnown&&fresh&&rules[6].known&&rules[6].hit===false)result.action='持有观察';
-  result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
+  result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,plan?.automatic?.snapshot_id||null,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
   if(!quantityKnown){result.status='pending';return result;}
   if(result.action==='退出'||result.action==='减仓'){
     proposal.side='sell';
@@ -1968,6 +2205,7 @@ function evaluateHoldingPolicy(input) {
 
 
 
+
 function hpBrowserNode(doc,parent,tag,id,text) {
   const node=doc.createElement(tag);if(id)node.id=id;if(text)node.textContent=text;if(parent)parent.appendChild(node);return node;
 }
@@ -1983,6 +2221,8 @@ async function hpBrowserRead(response,maximum=4*1024*1024) {
 }
 function createHoldingPolicy(doc,options) {
   const now=options.now||Date.now;
+  const automaticMode=typeof options.getReviewContext==='function';
+  const evidence=new Map();let evidenceGeneration=null;
   const state={owner:null,actor:'',loaded:false,busy:false,error:'',uncertain:false,account:{revision:0,settings:null},plans:{},code:''};
   let generation=0,lastAttempt=null,accountDirty=false,planDirty=false,newRound=false,notifying=false,selectorKey='';
   const nodes={},main=doc.querySelector('main');let host=null;
@@ -1995,6 +2235,7 @@ function createHoldingPolicy(doc,options) {
     const owner=raw&&typeof raw==='object'?(raw.userId||raw.id||raw.user_id||raw):raw||null;
     if(owner!==state.owner){
       generation++;Object.assign(state,{owner,actor:'',loaded:false,busy:false,error:'',uncertain:false,account:{revision:0,settings:null},plans:{},code:''});
+      evidence.clear();evidenceGeneration=null;
       lastAttempt=null;accountDirty=false;planDirty=false;newRound=false;selectorKey='';clearFields();
     }
     return generation;
@@ -2016,7 +2257,7 @@ function createHoldingPolicy(doc,options) {
   if(main&&/(?:^|\/)my(?:\.html)?\/?$/.test(options.path||'')){
     host=hpBrowserNode(doc,null,'section','__holding-policy');host.className='card';main.insertBefore(host,main.firstChild);
     hpBrowserNode(doc,host,'h2','','持仓操作计划');
-    hpBrowserNode(doc,host,'p','','系统自动核验可计算的价格风险并给出主动作；未填写的资金及主观条件仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
+    hpBrowserNode(doc,host,'p','','系统自动核验价格风险；预期和低估值理由按数据复核，资金及行情主观判断仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
     const account=hpBrowserNode(doc,host,'fieldset','');account.style.display='grid';account.style.gap='12px';hpBrowserNode(doc,account,'legend','','账户资料（按填写基准估算仓位）');
     input(account,'nav','当前账户总资产（元）');input(account,'cash','可用现金（元）');
     nodes.accountSave=button(account,'__holding-account-save','保存账户资料',()=>saveAccount());
@@ -2026,14 +2267,14 @@ function createHoldingPolicy(doc,options) {
     nodes.code.addEventListener('change',()=>select(nodes.code.value));
     input(plan,'capital_base','本轮首次建仓时账户总资金（元）');
     input(plan,'realized_pnl','本轮已实现净盈亏（元，无卖出请确认填0）');
-    for(const [key,title] of [['buy_reason','买入理由'],['expectation','买入预期']]){
+    for(const [key,title] of [['buy_reason',automaticMode?'买入理由备注（选填；低估值由系统核验）':'买入理由'],['expectation',automaticMode?'预期备注（选填；目标由系统冻结）':'买入预期']]){
       const label=hpBrowserNode(doc,plan,'label','',title+' ');nodes[key]=hpBrowserNode(doc,label,'textarea','__holding-'+key);nodes[key].maxLength=512;
       nodes[key].addEventListener('input',()=>{planDirty=true;});
     }
     input(plan,'review_on','长期无行情的复核日期','date');
     const flags=[['bad_market_adverse','② 行情不好且走势对我不利'],['unclear_adverse','③ 看不懂走势且走势对我不利'],['expectation_failed','④ 没有实现买入预期'],['no_progress','⑤ 长时间没有行情'],['reason_changed','⑥ 买入理由不存在、变化或被澄清']];
     for(const [key,title] of flags){
-      const label=hpBrowserNode(doc,plan,'label','',title+' ');nodes[key]=hpBrowserNode(doc,label,'select','__holding-'+key);
+      const label=hpBrowserNode(doc,plan,'label','',title+' ');if(automaticMode&&['expectation_failed','reason_changed'].includes(key))label.hidden=true;nodes[key]=hpBrowserNode(doc,label,'select','__holding-'+key);
       for(const [value,text] of [['','待确认'],['false','否'],['true','是']]){const option=hpBrowserNode(doc,nodes[key],'option','',text);option.value=value;option.setAttribute('value',value);}
       nodes[key].addEventListener('change',()=>{planDirty=true;});
     }
@@ -2049,6 +2290,7 @@ function createHoldingPolicy(doc,options) {
     nodes.status=hpBrowserNode(doc,host,'p','__holding-status');nodes.status.setAttribute('role','status');
     nodes.action=hpBrowserNode(doc,host,'h3','__holding-action');
     nodes.rules=hpBrowserNode(doc,host,'div','__holding-rules');
+    nodes.automatic=hpBrowserNode(doc,host,'p','__holding-automatic');
     nodes.result=hpBrowserNode(doc,host,'p','__holding-result');nodes.details=hpBrowserNode(doc,host,'p','__holding-details');
     hpBrowserNode(doc,host,'p','','第1条按本轮累计净亏达到初始总资金5%；第7条按当前持仓含费净亏严格超过10%。第4—6条本次只建议减半一次，多个条件不叠加。扣费净盈亏可为负；报价、费用和资产基准均是测算，实际可买卖数量与交割以券商为准。');
   }
@@ -2065,12 +2307,39 @@ function createHoldingPolicy(doc,options) {
     nodes.allow_add.checked=plan.allow_add;nodes.capital_base.readOnly=!newRound&&plan.capital_base!==null;
     planDirty=false;
   }
+  function reviewContext(code){
+    try{return options.getReviewContext?.(code)||{};}catch{return {};}
+  }
+  // 只读取公开历史，私人基准和持仓不传给来源。每股节流并限制两个请求。
+  async function refreshEvidence(force=false){
+    const version=reset();if(!automaticMode||!state.owner||doc.hidden||evidenceGeneration===version)return false;
+    const pending=codes().slice(0,100).filter(code=>!evidence.has(code)||force||now()-evidence.get(code).attempt_at>=300000);
+    if(!pending.length)return false;evidenceGeneration=version;
+    async function worker(){
+      for(;;){
+        if(version!==reset()||doc.hidden)return;
+        const code=pending.shift();if(!code)return;
+        evidence.set(code,{value:null,error:'正在读取历史收盘证据',attempt_at:now()});
+        try{
+          const base=options.cloud?'':'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site';
+          const response=await options.fetch(base+'/api/holding-evidence?code='+code,{cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(12000)});
+          const value=await hpBrowserRead(response,256*1024);
+          if(!validateHoldingEvidence(value,code,now(),options.calendar))throw Error('历史收盘日期、价格或来源未通过核验');
+          if(version!==reset())return;
+          evidence.set(code,{value,error:'',attempt_at:now()});
+        }catch(error){if(version!==reset())return;evidence.set(code,{value:null,error:'自动复核历史待核验：'+error.message,attempt_at:now()});}
+      }
+    }
+    try{await Promise.all([worker(),worker()]);if(version===reset()){render();notify();}return true;}
+    finally{if(evidenceGeneration===version)evidenceGeneration=null;}
+  }
   function evaluate(code,quote){
     reset();const q=quote||(options.getQuotes?.()||{})[code]||null;
     const readState=state.loaded&&!state.uncertain?'ready':state.error||state.uncertain?'error':'loading';
     return evaluateHoldingPolicy({code,lots:lots(code),plan:state.plans[code]?.plan||null,account:state.account.settings,plan_read_state:readState,
       quote:q,now:now(),calendar:options.calendar,quote_fresh:!!q&&!!options.quoteFresh?.(q,now()),
-      fees:{buy:options.buyFees,sell:options.sellFees,key:feeKey()}});
+      fees:{buy:options.buyFees,sell:options.sellFees,key:feeKey()},
+      automatic_evidence:automaticMode?{...reviewContext(code),history:evidence.get(code)?.value||null}:undefined});
   }
   function render(){
     reset();if(!host)return;
@@ -2081,7 +2350,7 @@ function createHoldingPolicy(doc,options) {
       if(!list.includes(state.code)){state.code=list[0]||'';newRound=false;planDirty=false;hydratePlan(true);}
       nodes.code.value=state.code;
     }
-    nodes.status.textContent=state.error||(!state.owner?'登录后可保存个人计划':!state.loaded?'正在读取个人计划…':'主观状态仅在你保存复核时更新；行情刷新不会再次减半');
+    nodes.status.textContent=state.error||(!state.owner?'登录后可保存个人计划':!state.loaded?'正在读取个人计划…':automaticMode?'人工项随保存复核更新；自动项按数据复核，固定目标不随行情刷新移动':'主观状态仅在你保存复核时更新；行情刷新不会再次减半');
     nodes.accountInfo.textContent=state.account.settings?.recorded_at?'资产基准填写于 '+state.account.settings.recorded_at+'，仓位按此基准估算':'尚未填写资产与现金；仓位百分比待补录';
     const disabled=!state.owner||!state.loaded||state.busy||state.uncertain;
     for(const key of ['code','nav','cash','capital_base','realized_pnl','buy_reason','expectation','review_on','add_budget','available_shares','allow_add','bad_market_adverse','unclear_adverse','expectation_failed','no_progress','reason_changed'])nodes[key].disabled=state.busy;
@@ -2089,9 +2358,12 @@ function createHoldingPolicy(doc,options) {
     if(!state.code){nodes.action.textContent='请先录入持仓';nodes.rules.textContent='';nodes.result.textContent='';nodes.details.textContent='';return;}
     const r=evaluate(state.code),p=r.proposal||{},fmt=x=>Number.isFinite(x)?'¥'+x.toFixed(2):'待补录',qty=x=>Number.isSafeInteger(x)?x+' 股':'待核验';
     nodes.action.textContent=state.code+' · '+r.action;
+    const baseline=state.plans[state.code]?.plan?.automatic, auto=r.automatic_review,capital=reviewContext(state.code).capital;
+    nodes.automatic.textContent=automaticMode?(baseline?'固定参考：'+baseline.as_of+'（从复核日建立，非补填买入时预测）；20日 ¥'+baseline.target20.toFixed(2)+'，60日 ¥'+baseline.target60.toFixed(2)+'。':'尚无固定预测基准；取得可核验上行情景后保存计划建立参考。')+'20个交易日只提示进度，60个交易日主复核。'+(auto?[auto.expectation?.reason,auto.reason?.reason,...(auto.suggestions||[])].filter(Boolean).join('；'):'')+'；'+(evidence.get(state.code)?.error||'')+(capital?'；个股资金参考：'+(capital.detail||capital.status||'待核验')+'（不作为强制卖出条件）':''):'旧版人工复核计划';
     nodes.rules.textContent='';
     if(r.action==='持有观察')hpBrowserNode(doc,nodes.rules,'p','','条件性观察：价格止损已核验未触发；下列未确认项仍未覆盖，不能据此自动加仓。');
     for(const risk of r.historical_risks||[])hpBrowserNode(doc,nodes.rules,'p','','历史人工记录第'+risk.id+'条（'+risk.reviewed_at+'）；持仓或费率变化后待重新确认，不作为当前触发或重复减半依据。');
+    for(const item of auto?.missing||[])hpBrowserNode(doc,nodes.rules,'p','','自动建议缺项：'+item);
     for(const rule of r.rules||[])hpBrowserNode(doc,nodes.rules,'p','',rule.id+' · '+rule.condition+'：'+(!rule.known?'待确认':rule.hit?'已触发':'未触发')+'；'+(rule.reason||''));
     const noPlan=['待复核','历史风险待确认'].includes(r.action);
     nodes.result.textContent='参考操作价 '+fmt(r.price)+'；'+(noPlan?'未生成操作计划；当前持股 '+qty(r.position?.shares):p.side==='none'?'本次无交易（0 股）；持股 '+qty(p.remaining_shares):'计划 '+qty(p.desired_shares)+'；当前可操作 '+qty(p.shares)+'；操作后 '+qty(p.remaining_shares))+'；仓位 '+(Number.isFinite(p.weight_after)?(p.weight_after*100).toFixed(2)+'%（按填写资产估算）':'待填写账户总资产');
@@ -2108,6 +2380,7 @@ function createHoldingPolicy(doc,options) {
   }
   async function refresh(force=false){
     const version=reset();render();
+    if(automaticMode)void refreshEvidence(force);
     if(!state.owner||state.busy||state.loaded&&!force||state.uncertain&&!force||!force&&lastAttempt!==null&&now()-lastAttempt<30000)return false;
     const readback=force&&state.uncertain;
     lastAttempt=now();state.busy=true;render();
@@ -2165,6 +2438,7 @@ function createHoldingPolicy(doc,options) {
     reset();if(!host||!state.code)return false;
     const current=state.plans[state.code]?.plan,base=!newRound&&current||defaultHoldingPlan(state.code);
     const plan={...base,code:state.code};
+    if(automaticMode){plan.schema_version=2;plan.automatic=base.automatic||null;}
     if(newRound||!current)plan.cycle_id='round-'+now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
     for(const key of ['capital_base','realized_pnl','add_budget','available_shares'])plan[key]=numberValue(nodes[key]);
     for(const key of ['buy_reason','expectation'])plan[key]=nodes[key].value.trim();
@@ -2172,13 +2446,18 @@ function createHoldingPolicy(doc,options) {
     if(Object.keys(base.checks).some(key=>!['','true','false'].includes(nodes[key].value))){state.error='主观状态只能选择是、否或待确认';render();return false;}
     plan.checks=Object.fromEntries(Object.keys(base.checks).map(key=>[key,nodes[key].value===''?null:nodes[key].value==='true']));
     plan.reviewed_at=new Date(now()).toISOString();plan.position_key=holdingPositionKey(lots());plan.fees_key=feeKey();
+    if(automaticMode){
+      // 自动项不用主观是/否替代；普通复核保留原始冻结目标。
+      plan.checks.expectation_failed=null;plan.checks.reason_changed=null;
+      if(!plan.automatic){const context=reviewContext(state.code);plan.automatic=freezeHoldingBaseline({code:state.code,target:context.target,position_key:plan.position_key,valuation:context.valuation,now:now()});}
+    }
     const shares=lots().reduce((sum,r)=>sum+Number(r['股数']),0);plan.reviewed_shares=Number.isSafeInteger(shares)&&shares>0?shares:null;
     if(!validHoldingPlan(plan,now())){state.error='计划资料无效，请核对资金、股数、日期和备注；无卖出请确认已实现净盈亏填0';render();return false;}
     if(!newRound&&current?.capital_base!==null&&current?.capital_base!==undefined&&plan.capital_base!==current.capital_base){state.error='本轮资金基准已固定，请使用“开始新一轮／更正资金基准”';render();return false;}
     return persist('plan',plan);
   }
   reset();render();
-  return {state,refresh,render,evaluate,select,saveAccount,savePlan};
+  return {state,refresh,refreshEvidence,render,evaluate,select,saveAccount,savePlan};
 }
 
 
@@ -2268,6 +2547,7 @@ function createFreshnessPanel(doc) {
   }
   return {render};
 }
+
   // MARKET_CALENDAR_END
 
   // Node 里跑单元测试时没有 window / document，所以全部做存在性判断。
@@ -2416,6 +2696,45 @@ function createFreshnessPanel(doc) {
     return !!quote && isFinite(at) && !!calendarQuoteFresh({price:quote.price,quote_ts:new Date(at).toISOString()}, now, MARKET_CALENDAR);
   }
   var HOLDING_POLICY = null;
+  // 自动复核只消费已接受的当前证据，不把索引摘要或旧快照当作完整估值。
+  function holdingReviewContext(code) {
+    var at = Date.now(), entry = ENTRIES[code], snapshot = CLOSE.state.snapshot;
+    var valuation = { known: false, low: null, as_of: null, source: '个股5年历史与收盘估值门槛', detail: '等待最近合格收盘的完整PE/PB估值依据' };
+    var capital = { status: 'unavailable', score: null, as_of: null, detail: '个股资金面待评估，仅作辅助参考' };
+    if (snapshot && CLOSE.isCurrent() && closeLoaded(entry)) {
+      var detail = entry.valuation_detail || {}, checks = entry.buy_checks || [];
+      var keys = ['pe_percentile', 'pb_percentile', 'pe_abs', 'graham'];
+      var selected = keys.map(function (key) { return checks.find(function (check) { return check.key === key; }); });
+      var known = detail.pe_percentile_source === '个股5年历史' && detail.pb_percentile_source === '个股5年历史'
+        && Number.isFinite(entry.pe) && entry.pe > 0 && Number.isFinite(entry.pb) && entry.pb > 0
+        && selected.every(function (check) { return check && check.known === true && Number.isFinite(check.value) && Number.isFinite(check.threshold); });
+      if (known) {
+        valuation.known = true; valuation.as_of = snapshot.score_date;
+        valuation.low = selected.every(function (check) { return check.value >= 0 && check.value <= check.threshold; });
+        valuation.detail = '按最近合格收盘复核（非盘中重算）：' + selected.map(function (check) {
+          return check.label + '；实际 ' + check.value + '，门槛 ' + check.threshold + (check.value <= check.threshold ? '，通过' : '，未通过');
+        }).join('；');
+      }
+      var analysis = entry.capital_analysis;
+      if (analysis) {
+        capital.status = analysis.status; capital.as_of = analysis.as_of;
+        capital.score = analysis.status === 'ok' && Number.isFinite(analysis.score) ? analysis.score : null;
+        capital.detail = capital.score !== null ? '个股资金分 ' + capital.score.toFixed(1) + '/100；仅作辅助参考，不直接触发卖出'
+          : '个股资金面待评估：' + (analysis.missing || []).join('；');
+      }
+    }
+    var macro = { known: false, score: null, as_of: null, detail: '含国内资金面的当前宏观证据待核验' };
+    var state = INVESTMENT_VIEW && INVESTMENT_VIEW.state;
+    if (state && state.value && !state.error && state.value.formula_version === 'touzi-macro-v2-liquidity') {
+      try {
+        var checked = inspectInvestmentContext(state.value, at, MARKET_CALENDAR);
+        if (checked.fresh) macro = { known: true, score: state.value.macro.score, as_of: state.value.as_of,
+          detail: '宏观总分 ' + state.value.macro.score.toFixed(1) + '/100（已含国内资金面）；数据核验于 ' + state.value.macro.computed_at };
+      } catch { /* 核验失败保留未知，不能用历史分代替当前证据。 */ }
+    }
+    var reference = MARKET_RESEARCH && MARKET_RESEARCH.priceReference(code);
+    return { valuation: valuation, macro: macro, capital: capital, target: reference && reference.fresh ? reference.value : null };
+  }
   function refreshHoldingPolicy() {
     if (!HAS_DOM || !document.querySelector || !document.createElement) { return Promise.resolve(false); }
     if (!HOLDING_POLICY) HOLDING_POLICY = createHoldingPolicy(document, {
@@ -2424,6 +2743,7 @@ function createFreshnessPanel(doc) {
       fetch: function (url, init) { return fetch(url, init); },
       getLedger: function () { return LEDGER; }, getQuotes: function () { return QUOTES; }, getFees: function () { return FEES; },
       buyFees: buyFees, sellFees: sellFees, quoteFresh: quoteFresh,
+      getReviewContext: holdingReviewContext,
       onChange: function () { if (window.__renderAll) { window.__renderAll(); } }
     });
     return HOLDING_POLICY.refresh();

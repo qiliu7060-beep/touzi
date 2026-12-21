@@ -2,9 +2,73 @@
 export function sortCloseIndex(index) {
   const actions = ['建仓', '接近建仓', '观望', '回避', '候选', '待核验'];
   const rank = action => { const value = actions.indexOf(action); return value < 0 ? actions.length : value; };
+  const grade = item => ['A+','A','B','C','D'].includes(item.grade) ? ['A+','A','B','C','D'].indexOf(item.grade) : Number.isFinite(item.total) ? item.total >= 80 ? 0 : item.total >= 72 ? 1 : item.total >= 62 ? 2 : item.total >= 50 ? 3 : 4 : 5;
+  const complete = item => item.capital_status === 'ok' && Number.isFinite(item.capital_score);
   return index.slice().sort((left, right) => rank(left.action) - rank(right.action)
+    || grade(left) - grade(right)
+    || Number(complete(right)) - Number(complete(left))
+    || (complete(left) && complete(right) ? right.capital_score - left.capital_score : 0)
     || (Number.isFinite(right.total) ? right.total : -Infinity) - (Number.isFinite(left.total) ? left.total : -Infinity)
     || (left.code < right.code ? -1 : left.code > right.code ? 1 : 0));
+}
+
+// 共享公开资金合同；缺失能力保持未知，不能将部分分项归一化成完整资金分。
+export function validateCapitalIndex(item) {
+  if (item.capital_status === undefined && item.capital_score === undefined) return;
+  if (!['ok','partial','unavailable'].includes(item.capital_status)
+    || (item.capital_status === 'ok' ? !Number.isFinite(item.capital_score) || item.capital_score < 0 || item.capital_score > 100 : item.capital_score !== null)) throw new Error('资金索引未通过核验');
+}
+export function validateCapitalAnalysis(entry, item, day, builtAt) {
+  validateCapitalIndex(item);
+  const analysis = entry.capital_analysis;
+  if (analysis === undefined) {
+    if (item.capital_status !== undefined) throw new Error('资金能力与索引不一致');
+    return;
+  }
+  if (!analysis || analysis.schema_version !== 1 || analysis.rule_version !== 'capital-ranking-v1'
+    || !['ok','partial','unavailable'].includes(analysis.status) || analysis.as_of !== day
+    || !Array.isArray(analysis.missing) || !analysis.missing.every(x => typeof x === 'string' && x.length <= 2000)
+    || !analysis.parts || !analysis.evidence) throw new Error('资金评估格式或日期未通过核验');
+  const weights = {volume_direction:.30,volume_activity:.10,households:.25,holder_change:.25,holder_continuity:.10};
+  let total = 0, known = 0;
+  for (const [key, weight] of Object.entries(weights)) {
+    const part = analysis.parts[key];
+    if (!part || part.weight !== weight || !['ok','missing'].includes(part.status)
+      || typeof part.note !== 'string' || part.note.length > 5000
+      || (part.status === 'ok' ? !Number.isFinite(part.score) || part.score < 0 || part.score > 100 : part.score !== null)) throw new Error('资金分项未通过核验');
+    if (part.status === 'ok') { known++; total += part.score * weight; }
+  }
+  if (analysis.status === 'unavailable' && known !== 0 || analysis.status === 'partial' && known === 0
+    || analysis.status === 'ok' && analysis.missing.length || analysis.status !== 'ok' && !analysis.missing.length) throw new Error('资金状态与缺项不一致');
+  if (analysis.status === 'ok' ? known !== 5 || !Number.isFinite(analysis.score) || Math.abs(total-analysis.score) > .011
+    : analysis.score !== null || known === 5) throw new Error('资金总分与覆盖不一致');
+  if (item.capital_status !== analysis.status || item.capital_score !== analysis.score) throw new Error('资金明细与索引不一致');
+  const limit=Date.parse(builtAt || day+'T23:59:59+08:00');
+  const validDay=value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value+'T12:00:00Z')) && new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
+  for (const [source,keys] of Object.entries({prices:['volume_direction','volume_activity'],households:['households'],holders:['holder_change','holder_continuity']})) {
+    if (!keys.some(key=>analysis.parts[key].status==='ok')) continue;
+    const evidence=analysis.evidence[source], fetched=Date.parse(evidence?.fetched_at);
+    if (!evidence || typeof evidence.source!=='string' || !evidence.source || !['network','cache'].includes(evidence.fetch_status)
+      || !Number.isFinite(fetched) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(evidence.fetched_at)
+      || fetched>limit+60000 || limit-fetched>7*86400000 || !Array.isArray(evidence.rows) || !evidence.rows.length) throw new Error('资金来源证据缺失或已过期');
+    for (const row of evidence.rows) {
+      const report=source==='prices'?row.date:row.report_date;
+      if (!validDay(report) || report>day
+        || source!=='prices' && (typeof row.disclosed_at!=='string' || !validDay(row.disclosed_at.slice(0,10)) || row.disclosed_at.slice(0,10)<report || row.disclosed_at.slice(0,10)>day)) throw new Error('资金报告或披露时点未通过核验');
+    }
+  }
+
+}
+
+export function closeCapitalEvidenceHTML(entry) {
+  const a = entry?.capital_analysis;
+  if (!a) return '<p>资金待评估：此历史评分未提供资金能力。</p>';
+  const labels = {volume_direction:'20日量价方向',volume_activity:'相对量能与拥挤',households:'股东户数',holder_change:'可比流通股东变化',holder_continuity:'连续持有'};
+  return '<p>独立资金评估：' + (a.status === 'ok' ? closeEscape(a.score.toFixed(2)) + ' / 100' : '待评估（资料不完整）')
+    + ' · 截至 ' + closeEscape(a.as_of) + '；不改变基本面总分或建仓底线。</p><ul>'
+    + Object.entries(labels).map(([key,label]) => { const p=a.parts?.[key]; return '<li>'+label+'：'+(p?.status === 'ok' ? closeEscape(p.score.toFixed(2)) : '待核验')+' · '+closeEscape(p?.note || '')+'</li>'; }).join('')
+    + '</ul><p>'+closeEscape((a.missing || []).join('；'))+'</p><p>股东数据按最近已披露报告期，不代表当天增持；退出前十不等于清仓。</p>'
+    + '<details><summary>资金来源与报告期证据</summary><pre>'+closeEscape(JSON.stringify(a.evidence,null,2))+'</pre></details>';
 }
 
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
@@ -105,6 +169,7 @@ export function validateCloseBrowserPayload(payload, now) {
       throw new Error('收盘评分索引未通过核验');
     }
     seen.add(item.code);
+    validateCapitalIndex(item);
   });
   const universe = payload.universe || {};
   if (!['market_total','eligible_total','attempted','scored','failed','excluded'].every(key => Number.isSafeInteger(universe[key]) && universe[key] >= 0)
@@ -135,6 +200,7 @@ export function validateCloseBrowserPayload(payload, now) {
     validateCloseMacroBasis(payload, entry.buy_checks, entry.sell_checks);
     const item = payload.index.find(value => value.code === code);
     if (entry.total !== item.total || entry.action !== item.action) throw new Error('收盘评分明细与索引不一致');
+    validateCapitalAnalysis(entry, item, payload.score_date, payload.built_at);
     if (entry.action === '建仓' && entry.buy_checks.some(check => !check.hit || !check.known)) throw new Error('收盘建仓条件未全部通过');
   });
   return payload;
@@ -350,7 +416,7 @@ export function closeSelectionEvidenceHTML(entry, snapshot) {
     + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
   const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
   return '<p title="' + closeEscape(snapshot?.macro_basis?.snapshot_id || '') + '">' + closeEscape(closeMacroText(snapshot)) + '</p><p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
-    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>'
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeCapitalEvidenceHTML(entry)
     + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；' + (snapshot?.macro_basis ? '采用上方冻结宏观批次' : '独立宏观来源版本未提供') + '）：</p><ul>'
     + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
     + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')
@@ -450,7 +516,7 @@ export function createCloseSelectionView(doc, controller, options) {
       + '<form id="__close-filter"><label>搜索股票（中文名称或代码） <input id="__close-query" type="search" maxlength="80" autocomplete="off"></label> '
       + '<label>收盘建议 <select id="__close-action"><option value="">全部</option><option>建仓</option><option>接近建仓</option><option>观望</option><option>回避</option><option>候选</option></select></label> <button type="submit" class="b">搜索</button></form>'
       + '<p id="__close-page-state" class="small" role="status"></p><div class="scroll"><table><thead><tr><th>选</th><th>代码</th><th>名称</th><th>收盘建议</th><th class="close-total">收盘总分</th><th>收盘价</th><th>收盘 PE</th><th>收盘 PB</th><th>收盘股息率%</th>'
-      + '<th data-pick-financial-header="debt_equity">债务股权比率（优良&lt;0.8）</th><th data-pick-financial-header="capex_to_profit">五年资本开支÷净利润（达标&lt;25%）</th><th data-pick-buy-checks>收盘买入条件</th><th>买入价</th><th>股数</th></tr></thead><tbody id="__close-rows"></tbody></table></div>'
+      + '<th data-pick-financial-header="debt_equity">债务股权比率（优良&lt;0.8）</th><th data-pick-financial-header="capex_to_profit">五年资本开支÷净利润（达标&lt;25%）</th><th data-pick-buy-checks>收盘买入条件</th><th>买入价</th><th>股数</th><th>独立资金分</th></tr></thead><tbody id="__close-rows"></tbody></table></div>'
       + '<p><button id="__close-prev" type="button" class="b b2">上一页</button> <button id="__close-next" type="button" class="b b2">下一页</button> <span id="__close-selected" class="small"></span></p>';
     const firstCard = original[0] && original[0].closest('.card');
     if (firstCard) main.insertBefore(host, firstCard); else main.appendChild(host);
@@ -490,7 +556,7 @@ export function createCloseSelectionView(doc, controller, options) {
         if (!row) {
           row = doc.createElement('tr'); row.setAttribute('data-pick', code); row.setAttribute('data-name', item.name); row.setAttribute('data-close-pick', '');
           row.innerHTML = '<td><input type="checkbox" aria-label="选择 ' + closeEscape(item.name) + '"></td><td>' + closeEscape(code) + '</td><td>' + closeEscape(item.name) + '</td>'
-            + '<td></td><td></td><td></td><td></td><td></td><td></td><td class="small" data-pick-financial="debt_equity"></td><td class="small" data-pick-financial="capex_to_profit"></td><td class="small" data-pick-buy-checks></td><td><input type="text" class="ip" aria-label="' + closeEscape(code) + ' 买入价"></td><td><input type="text" class="is" aria-label="' + closeEscape(code) + ' 股数"></td>';
+            + '<td></td><td></td><td></td><td></td><td></td><td></td><td class="small" data-pick-financial="debt_equity"></td><td class="small" data-pick-financial="capex_to_profit"></td><td class="small" data-pick-buy-checks></td><td><input type="text" class="ip" aria-label="' + closeEscape(code) + ' 买入价"></td><td><input type="text" class="is" aria-label="' + closeEscape(code) + ' 股数"></td><td data-capital-score></td>';
           const draft = state.drafts[code] || { checked: false, price: entry.price == null ? '' : Number(entry.price).toFixed(3), shares: '100' };
           row.querySelector('input[type=checkbox]').checked = draft.checked;
           row.querySelector('input.ip').value = draft.price; row.querySelector('input.is').value = draft.shares;
@@ -516,13 +582,15 @@ export function createCloseSelectionView(doc, controller, options) {
       cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700;min-width:240px;width:260px;white-space:normal');
       [['total',4],['price',5],['pe',6],['pb',7],['dy',8]].forEach(([key, column]) => { cells[column].textContent = entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : key === 'total' && typeof item.total === 'number' ? item.total.toFixed(2) : '—'; });
       cells[4].title = '固定收盘评分 · ' + (snapshot && snapshot.score_date || '未知日期');
+      const capitalCell = row.querySelector('[data-capital-score]');
+      if (capitalCell) { capitalCell.textContent = item.capital_status === 'ok' && Number.isFinite(item.capital_score) ? item.capital_score.toFixed(2) : '资金待评估'; capitalCell.title = '资格及基本面评级优先，同组按完整资金分排序；缺项单列保留基本面顺序'; }
       const checks = entry && entry.buy_checks || [];
       let checkSummary = cells[11].querySelector('[data-selection-check-summary]');
       if (!checkSummary) { checkSummary = doc.createElement('span'); checkSummary.setAttribute('data-selection-check-summary', ''); cells[11].insertBefore(checkSummary, cells[11].firstChild); }
       checkSummary.textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
       row.className = row.querySelector('input[type=checkbox]').checked ? 'picked' : '';
     });
-    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
+    doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，资金完整评估 ' + matches.filter(item => item.capital_status === 'ok').length + '只；第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
     doc.getElementById('__close-prev').disabled = state.page <= 1;
     doc.getElementById('__close-next').disabled = state.page * state.pageSize >= matches.length;
     // 只缓存少量离屏行；表单草稿独立按代码保存，避免浏览全市场后累积十万级DOM节点。

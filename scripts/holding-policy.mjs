@@ -1,3 +1,4 @@
+import { validHoldingBaseline, evaluateHoldingReview } from './holding-review.mjs';
 import { supportedPriceCode } from './price-target-code.mjs';
 
 const HP_LIMIT = 1e10;
@@ -16,8 +17,8 @@ export function validHoldingAccount(x, now=Date.now()) {
     && (x.nav===null || x.cash===null || x.cash<=x.nav) && (x.recorded_at===null ? x.nav===null&&x.cash===null : HPstamp(x.recorded_at,now));
 }
 export function validHoldingPlan(x, now=Date.now()) {
-  return HPkeys(x,['schema_version','code','cycle_id','capital_base','realized_pnl','buy_reason','expectation','review_on','checks','allow_add','add_budget','available_shares','reviewed_at','position_key','fees_key','reviewed_shares'])
-    && x.schema_version===1 && supportedPriceCode(x.code) && typeof x.cycle_id==='string' && /^[A-Za-z0-9-]{1,64}$/.test(x.cycle_id)
+  return HPkeys(x,['schema_version','code','cycle_id','capital_base','realized_pnl','buy_reason','expectation','review_on','checks','allow_add','add_budget','available_shares','reviewed_at','position_key','fees_key','reviewed_shares',...(x?.schema_version===2?['automatic']:[])])
+    && [1,2].includes(x.schema_version) && (x.schema_version===1 || x.automatic===null || validHoldingBaseline(x.automatic,now)&&x.automatic.code===x.code) && supportedPriceCode(x.code) && typeof x.cycle_id==='string' && /^[A-Za-z0-9-]{1,64}$/.test(x.cycle_id)
     && HPmoney(x.capital_base,false,true) && HPmoney(x.realized_pnl,true) && typeof x.buy_reason==='string' && x.buy_reason.length<=512
     && typeof x.expectation==='string' && x.expectation.length<=512 && (x.review_on===null || HPday(x.review_on))
     && HPkeys(x.checks,HP_CHECKS) && HP_CHECKS.every(k=>x.checks[k]===null || typeof x.checks[k]==='boolean')
@@ -87,7 +88,11 @@ export function evaluateHoldingPolicy(input) {
   const key=holdingPositionKey(lots);
   const review=!!plan&&quantityKnown&&!!plan.reviewed_at&&plan.position_key===key&&plan.fees_key===fees?.key&&plan.reviewed_shares===q;
   result.review_matches=review;
-  if(plan?.reviewed_at&&!review)result.historical_risks=HP_CHECKS.flatMap((field,i)=>plan.checks[field]===true?[{id:i+2,reviewed_at:plan.reviewed_at}]:[]);
+  const auto=plan?.schema_version===2;
+  const automaticReview=auto||input.automatic_evidence?evaluateHoldingReview({code,baseline:auto?plan.automatic:null,calendar,now,history:input.automatic_evidence?.history,valuation:input.automatic_evidence?.valuation,macro:input.automatic_evidence?.macro,attainment:'any-close'}):null;
+  result.automatic_review=automaticReview;
+  if(automaticReview)warnings.push(...automaticReview.suggestions);
+  if(plan?.reviewed_at&&!review)result.historical_risks=HP_CHECKS.flatMap((field,i)=>plan.checks[field]===true&&(!auto||![4,6].includes(i+2))?[{id:i+2,reviewed_at:plan.reviewed_at}]:[]);
   if(!review)missing.push('持仓或费率尚未确认，或已变化；请更新已实现盈亏并重新复核');
   const sellNet=priceCents=>{
     if(!validLots)return null;const gross=priceCents*q;if(!Number.isSafeInteger(gross)||gross>HP_LIMIT*100)return null;
@@ -104,6 +109,12 @@ export function evaluateHoldingPolicy(input) {
   if(net!==null)known(7,-net*100>cost*10,'当前全部平仓净盈亏除以当前含费成本；等于10%不触发');
   for(const [i,field] of HP_CHECKS.entries()){
     const id=i+2;
+    if(auto&&[4,6].includes(id)){
+      const assessment=id===4?automaticReview.expectation:automaticReview.reason;
+      if(readReady&&review&&plan.automatic?.position_key===key&&assessment.known)known(id,assessment.hit,assessment.reason);
+      else missing.push('第'+id+'条自动复核待核验：'+(!review?'持仓/费用复核已变化':plan.automatic?.position_key!==key?'缺少与当前持仓匹配的固定基准':assessment.reason));
+      continue;
+    }
     if(review&&plan.checks[field]!==null){
       if(id===5&&plan.checks[field]===true){
         if(plan.review_on)known(5,day>=plan.review_on,day>=plan.review_on?'已到复核日且本人确认长期无行情':'本人确认无行情，但尚未到复核日');
@@ -132,7 +143,7 @@ export function evaluateHoldingPolicy(input) {
   else if(result.historical_risks.length)result.action='历史风险待确认';
   else if(complete&&fresh&&readReady)result.action='持有';
   else if(readReady&&(rawPlan==null||plan)&&validLots&&quantityKnown&&fresh&&rules[6].known&&rules[6].hit===false)result.action='持有观察';
-  result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
+  result.proposal_key=JSON.stringify([code,plan?.cycle_id,plan?.reviewed_at,key,fees?.key,plan?.automatic?.snapshot_id||null,result.action,rules.filter(r=>r.hit).map(r=>r.id)]);
   if(!quantityKnown){result.status='pending';return result;}
   if(result.action==='退出'||result.action==='减仓'){
     proposal.side='sell';

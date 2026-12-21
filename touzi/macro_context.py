@@ -13,7 +13,13 @@ from .market_calendar import CALENDAR, TZ, trading_day, adjacent_day
 
 MAX_CONTEXT_BYTES = 65536
 MACRO_KEYS = ("pmi", "ppi", "fed", "cpi", "gdp")
+LIQUIDITY_KEYS = MACRO_KEYS + ("domestic",)
+LIQUIDITY_INPUTS = {"money_m1", "money_m2", "cn_policy_rate", "cn_reserve_ratio"}
 INPUT_SOURCES = {
+    "money_m1": ("domestic", "eastmoney:money-supply", "monthly"),
+    "money_m2": ("domestic", "eastmoney:money-supply", "monthly"),
+    "cn_policy_rate": ("domestic", "pbc:open-market-operations", "daily"),
+    "cn_reserve_ratio": ("domestic", "eastmoney:reserve-requirement", "event"),
     "pmi_manufacturing": ("pmi", "sina:cn_pmi_sina", "monthly"),
     "pmi_non_manufacturing": ("pmi", "sina:cn_pmi_sina", "monthly"),
     "cpi": ("cpi", "sina:cn_cpi_sina", "monthly"),
@@ -118,7 +124,7 @@ def validate_context(raw, now=None, freshness=True):
     if len(raw) > MAX_CONTEXT_BYTES:
         raise ValueError("宏观完整结果大小超限")
     fields = {"schema_version", "kind", "formula_version", "input_policy", "snapshot_id", "rule_version", "as_of", "built_at", "trading_calendar", "macro", "bond", "errors"}
-    if not isinstance(value, dict) or set(value) != fields or type(value["schema_version"]) is not int or value["schema_version"] != 2 or value["kind"] != "touzi-investment-v2" or value["formula_version"] != "touzi-macro-v1" or value["input_policy"] != "upstream-observed-live":
+    if not isinstance(value, dict) or set(value) != fields or type(value["schema_version"]) is not int or value["schema_version"] != 2 or value["kind"] != "touzi-investment-v2" or value["formula_version"] not in ("touzi-macro-v1", "touzi-macro-v2-liquidity") or value["input_policy"] != "upstream-observed-live":
         raise ValueError("宏观完整结果格式错误")
     macro = value["macro"]
     if not isinstance(macro, dict) or set(macro) != {"score", "position", "computed_at", "status", "regime", "weights", "rules", "inputs", "freshness"} or macro["freshness"] != "source-checked":
@@ -127,17 +133,57 @@ def validate_context(raw, now=None, freshness=True):
         raise ValueError("宏观环境说明缺失")
     validate_v1(json.dumps(project_v1(value), ensure_ascii=False, allow_nan=False).encode("utf-8"), now, freshness=freshness)
     weights, rules, inputs = macro["weights"], macro["rules"], macro["inputs"]
-    if not isinstance(weights, dict) or set(weights) != set(MACRO_KEYS) or not all(_finite(w) and 0 < w <= 1 for w in weights.values()) or abs(sum(weights.values()) - 1) > 1e-8:
+    liquidity = value["formula_version"] == "touzi-macro-v2-liquidity"
+    keys = LIQUIDITY_KEYS if liquidity else MACRO_KEYS
+    if not isinstance(weights, dict) or set(weights) != set(keys) or not all(_finite(w) and 0 < w <= 1 for w in weights.values()) or abs(sum(weights.values()) - 1) > 1e-8:
         raise ValueError("宏观权重不完整")
-    if not isinstance(rules, dict) or set(rules) != set(MACRO_KEYS):
+    if not isinstance(rules, dict) or set(rules) != set(keys):
         raise ValueError("五个宏观分项不完整")
-    for rule in rules.values():
-        if not isinstance(rule, dict) or set(rule) != {"rule", "score", "state", "explain"} or not _finite(rule["score"]) or not 0 <= rule["score"] <= 100 or not all(isinstance(rule[key], str) and 1 <= len(rule[key]) <= (5000 if key == "explain" else 100) for key in ("rule", "state", "explain")):
+    for key, rule in rules.items():
+        expected_fields = {"rule", "score", "state", "explain"} | ({"detail"} if liquidity and key == "domestic" else set())
+        if not isinstance(rule, dict) or set(rule) != expected_fields or not _finite(rule["score"]) or not 0 <= rule["score"] <= 100 or not all(isinstance(rule[key], str) and 1 <= len(rule[key]) <= (5000 if key == "explain" else 100) for key in ("rule", "state", "explain")):
             raise ValueError("宏观分项缺失或非法")
-    if not _finite(macro["score"]) or abs(sum(weights[key] * rules[key]["score"] for key in MACRO_KEYS) - macro["score"]) > .011:
+    if not _finite(macro["score"]) or abs(sum(weights[key] * rules[key]["score"] for key in keys) - macro["score"]) > .011:
         raise ValueError("宏观总分与分项不一致")
     if not isinstance(inputs, dict) or not REQUIRED_INPUTS <= set(inputs) <= set(INPUT_SOURCES) or not FED_INPUTS.intersection(inputs):
         raise ValueError("宏观输入证据不完整")
+    if liquidity:
+        from .signals.liquidity import WEIGHTS
+        if not LIQUIDITY_INPUTS <= set(inputs) or any(abs(weights[k]-v) > 1e-8 for k, v in zip(keys, (.24,.20,.16,.12,.08,.20))):
+            raise ValueError("国内资金输入或权重不完整")
+        detail = rules["domestic"]["detail"]
+        if not isinstance(detail, dict) or detail.get("weights") != WEIGHTS or detail.get("missing") != [] or set(detail.get("parts", {})) != set(WEIGHTS):
+            raise ValueError("国内资金分项不完整")
+        for name, item in detail["parts"].items():
+            if item.get("status") != "ok" or not _finite(item.get("score")) or not 0 <= item["score"] <= 100 or item["score"] != detail.get("sub_scores", {}).get(name):
+                raise ValueError("国内资金子项非法")
+            input_key = {"m1": "money_m1", "m2": "money_m2", "policy_rate": "cn_policy_rate", "reserve_ratio": "cn_reserve_ratio"}[name]
+            if item.get("value") != inputs[input_key].get("value") or item.get("observation_date") != inputs[input_key].get("observation_date"):
+                raise ValueError("国内资金证据与输入不一致")
+            if name in ("m1", "m2"):
+                window = item.get("window")
+                if not isinstance(window, list) or len(window) != 6 or not all(isinstance(row, dict) and set(row) == {"period", "value"} and _finite(row["value"]) and isinstance(row["period"], str) and re.fullmatch(r"\d{4}-\d{2}", row["period"]) for row in window):
+                    raise ValueError("货币六个月证据缺失")
+                months = [int(row["period"][:4])*12+int(row["period"][5:]) for row in window]
+                if any(not 1 <= int(row["period"][5:]) <= 12 for row in window) or any(b-a != 1 for a,b in zip(months,months[1:])) or window[-1]["period"] != item["observation_date"][:7]:
+                    raise ValueError("货币窗口不连续或月份不一致")
+                if name == "m1" and (window[0]["period"] < "2025-01" or item.get("definition_version") != "pbc-m1-2025"):
+                    raise ValueError("M1比较口径未经核验")
+                old_mean = sum(row["value"] for row in window[:3])/3
+                new_mean = sum(row["value"] for row in window[3:])/3
+                if abs(item.get("previous_mean", float("inf"))-old_mean)>1e-8 or abs(item.get("current_mean",float("inf"))-new_mean)>1e-8 or item["value"] != window[-1]["value"]:
+                    raise ValueError("货币原始证据与均值不一致")
+                expected = min(100,max(0,50+25*(new_mean-old_mean)))
+            else:
+                if not _finite(item.get("value")):
+                    raise ValueError("政策变动幅度缺失")
+                expected = min(100,max(0,50-item["value"]*(1 if name == "policy_rate" else 50)))
+            if abs(expected-item["score"]) > 1e-8:
+                raise ValueError("国内资金分数与原始幅度不一致")
+        if abs(sum(WEIGHTS[k]*detail["parts"][k]["score"] for k in WEIGHTS)-rules["domestic"]["score"]) > 1e-8:
+            raise ValueError("国内资金总分不一致")
+    elif LIQUIDITY_INPUTS.intersection(inputs):
+        raise ValueError("旧公式不能冒充已使用资金输入")
     computed = _stamp(macro["computed_at"])
     built = _stamp(value["built_at"])
     for key, item in inputs.items():

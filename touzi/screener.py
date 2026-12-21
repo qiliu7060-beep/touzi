@@ -163,6 +163,7 @@ class StockScore:
     grade: str = "N/A"
     data_flags: dict[str, Any] = field(default_factory=dict)
     live_input: dict[str, Any] | None = None
+    capital_analysis: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -176,6 +177,8 @@ class StockScore:
             "PB": None if not np.isfinite(self.pb) else round(self.pb, 2),
             "股息率%": None if not np.isfinite(self.dividend_yield) else round(self.dividend_yield, 3),
             "流通市值(亿)": None if not np.isfinite(self.float_mktcap_yi) else round(self.float_mktcap_yi, 1),
+            "资金分": (self.capital_analysis or {}).get("score"),
+            "资金状态": (self.capital_analysis or {}).get("status", "unavailable"),
         }
         for key in STOCK_PARTS:
             res = self.parts.get(key)
@@ -322,6 +325,9 @@ class Screener:
                 include_deducted=self.cfg.general.get("collect_deducted_parent_profit", False) is True),
         }
         # 回测需要历史价格（算股息率与区间收益），实时筛选不需要，故按需抓取
+        if getattr(self, "live", False) and not getattr(self, "_need_price", False):
+            from .data.capital import fetch_capital_inputs
+            getters["capital"] = lambda: fetch_capital_inputs(code, self.cache, self.proxy, self.as_of)
         if getattr(self, "_need_price", False):
             start = str(self.cfg.general.get("start_date", "2011-01-01"))
             adjust = str(self.cfg.general.get("adjust", "qfq"))
@@ -535,6 +541,10 @@ class Screener:
                                        valuation_input, dividend_input, parts, as_of_ts,
                                        financials=fin, dividends=div)
 
+        from .signals.capital import assess_capital
+        capital_raw = raw.get("capital") or {}
+        capital_analysis = None if point_in_time else assess_capital(
+            capital_raw, capital_raw.get("as_of", str(as_of_ts.date())))
         return StockScore(
             code=code, name=name, industry=industry,
             price=float(price) if np.isfinite(price) else float("nan"),
@@ -544,6 +554,7 @@ class Screener:
             float_mktcap_yi=pd.to_numeric(d.get("float_mktcap_yi"), errors="coerce"),
             parts=parts, total=total, grade=_grade(total), data_flags=flags,
             live_input=live_input,
+            capital_analysis=capital_analysis,
         )
 
     # ------------------------------------------------------------ 懒加载的辅助表

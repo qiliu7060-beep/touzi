@@ -5,7 +5,7 @@ import { webcrypto, createHash } from 'node:crypto';
 import { browserTestRuntimes } from './browser-test-runtime.mjs';
 // 完整Sites工作区与独立Python仓库共用同一份测试。
 const helper = new URL('../lib/close-browser.mjs', import.meta.url);
-const { sortCloseIndex } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
+const { sortCloseIndex, validateCapitalAnalysis, closeCapitalEvidenceHTML } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
 
 const mixed = [
   {code:'000004',action:'观望',total:99}, {code:'000003',action:'建仓',total:50},
@@ -16,6 +16,27 @@ const mixed = [
 const untouched = JSON.stringify(mixed);
 assert.deepEqual(sortCloseIndex(mixed).map(item => item.code), ['000002','000003','000001','000005','000004','000006','000007','000008']);
 assert.equal(JSON.stringify(mixed), untouched, '展示排序不能改写快照身份');
+
+// 独立资金优先级不能跨过资格和基本面评级，旧索引仍兼容。
+const fundRows = [
+  {code:'000011',action:'建仓',total:78,capital_status:'ok',capital_score:40},
+  {code:'000012',action:'建仓',total:76,capital_status:'ok',capital_score:70},
+  {code:'000013',action:'观望',total:99,capital_status:'ok',capital_score:100},
+  {code:'000014',action:'建仓',total:79,capital_status:'partial',capital_score:null},
+  {code:'000015',action:'建仓',total:85,capital_status:'ok',capital_score:10},
+];
+assert.deepEqual(sortCloseIndex(fundRows).map(x=>x.code),['000015','000012','000011','000014','000013']);
+const capitalDay='2026-10-23';
+const capital=JSON.parse(readFileSync(new URL('./capital-ranking-fixture.json',import.meta.url),'utf8')).capital_analysis;
+validateCapitalAnalysis({capital_analysis:capital},{capital_status:'ok',capital_score:capital.score},capitalDay);
+assert.throws(()=>validateCapitalAnalysis({capital_analysis:{...capital,score:capital.score+1}},{capital_status:'ok',capital_score:capital.score+1},capitalDay),/资金/);
+assert.throws(()=>validateCapitalAnalysis({capital_analysis:capital},{capital_status:'partial',capital_score:null},capitalDay),/资金/);
+assert.throws(()=>validateCapitalAnalysis({capital_analysis:{...capital,evidence:{}}},{capital_status:'ok',capital_score:capital.score},capitalDay),/资金/);
+assert.throws(()=>validateCapitalAnalysis({capital_analysis:capital},{capital_status:'ok',capital_score:capital.score},capitalDay,capitalDay+'T17:00:00+08:00'),/资金/);
+const impossibleDisclosure=structuredClone(capital);impossibleDisclosure.evidence.households.rows[0].disclosed_at='2026-02-30';
+assert.throws(()=>validateCapitalAnalysis({capital_analysis:impossibleDisclosure},{capital_status:'ok',capital_score:capital.score},capitalDay),/资金/);
+assert.match(closeCapitalEvidenceHTML({capital_analysis:capital}),new RegExp(capital.score.toFixed(2)));
+assert.match(closeCapitalEvidenceHTML({}),/历史评分未提供/);
 
 // 测试用轻量DOM，解析真实生成的HTML并保留节点身份，不连接用户账户或真实行情。
 class TextNode {

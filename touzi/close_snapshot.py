@@ -12,6 +12,7 @@ from .financial_coverage import financial_coverage
 from .market_calendar import CALENDAR, TZ, adjacent_day, trading_day
 from .plans import decide, plan_settings
 from .portfolio import load_fees
+from .signals.capital import capital_sort_key
 
 MAX_CODES = 10000
 MAX_PART_BYTES = 4 * 1024 * 1024
@@ -111,6 +112,8 @@ def public_entry(score, cfg, macro_score, quote_at, rank_pct=None):
               "triggers": "；".join(snapshot["exit"] + snapshot["reduce"])}
     for key in ("valuation", "quality", "dividend", "policy"):
         result[key] = getattr(parts.get(key), "score", None)
+    if getattr(score, "capital_analysis", None) is not None:
+        result["capital_analysis"] = score.capital_analysis
     return clean(result)
 
 
@@ -178,7 +181,7 @@ def export_snapshot(entries, cfg, score_date, quote_at, counts, built_at=None, m
         total = entry.get("total")
         if type(total) not in (float, int) or not math.isfinite(total) or not 0 <= total <= 100:
             raise ValueError("评分缺失或无效，不能计入成功覆盖")
-    order = sorted(entries, key=lambda c: (-entries[c]["total"], c))
+    order = sorted(entries, key=lambda c: capital_sort_key(entries[c]))
     files, shards, index = {}, [], []
     for offset in range(0, len(order), 100):
         codes = order[offset:offset + 100]
@@ -191,8 +194,12 @@ def export_snapshot(entries, cfg, score_date, quote_at, counts, built_at=None, m
         path = f"close-score-parts/{score_date}-{digest[:16]}-{offset // 100:03d}.json"
         files[path] = data
         shards.append({"path": path, "sha256": digest, "codes": codes})
-        index.extend({"code": c, "name": entries[c]["name"], "action": entries[c]["action"],
-                      "total": entries[c]["total"], "shard": path} for c in codes)
+        for c in codes:
+            entry = entries[c]
+            item = {"code": c, "name": entry["name"], "action": entry["action"], "total": entry["total"], "shard": path}
+            if entry.get("capital_analysis") is not None:
+                item.update(grade=entry["grade"], capital_score=entry["capital_analysis"]["score"], capital_status=entry["capital_analysis"]["status"])
+            index.append(item)
     fee = load_fees(cfg)
     manifest = {"schema_version": 1, "kind": "touzi-close-v1", "score_date": score_date,
                 "quote_at": quote_at, "built_at": built_at, "trading_calendar": CALENDAR,

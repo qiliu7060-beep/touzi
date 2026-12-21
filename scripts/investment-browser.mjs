@@ -1,5 +1,11 @@
 // 同时用于静态站、云端与确定性金额测试；不读取个人台账。
 export const INVESTMENT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/investment-context.json';
+// 仅格式化展示；原始时间戳继续用于新鲜度、版本校验及悬停提示。
+export function formatInvestmentTime(stamp) {
+  const milliseconds = Date.parse(stamp);
+  if (!Number.isFinite(milliseconds)) return '未知';
+  return new Date(milliseconds + 8 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+}
 export function investmentAllocation(text, position, score, factor) {
   if (typeof text !== 'string' || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(text) || Number(text) > 100000000) throw new Error('请输入0至100000000元，最多两位小数');
   if (![position,score,factor].every(Number.isFinite) || position < 0 || position > 1 || score < 0 || score > 100 || ![0,.5,.75,1].includes(factor)) throw new Error('分配参数待核验');
@@ -56,7 +62,7 @@ export function createInvestmentPanel(doc, options) {
     if(!saved){status.textContent=error||'投资环境待更新；暂不生成自动投入建议。';result.textContent='股票：待核验　债基：待核验　预留现金：待计算';return;}
     let checked;try{checked=validateInvestment(saved,options.now(),options.calendar);}catch{status.textContent='历史数据待核验，暂停当前自动建议';result.textContent='股票：待核验　债基：待核验　现金：待计算';return;}
     const m=saved.macro,b=saved.bond,history=error||!checked.fresh;
-    status.textContent=(history?'历史参考，暂停当前自动建议':'当前分配参考')+' · 宏观计算 '+m.computed_at+' · 国债观测 '+b.observation_date+' · 抓取 '+b.fetched_at+(error?' · '+error:'');
+    status.textContent=(history?'历史参考，暂停当前自动建议':'当前分配参考')+' · 宏观计算（北京时间） '+formatInvestmentTime(m.computed_at)+' · 国债观测 '+b.observation_date+' · 抓取（北京时间） '+formatInvestmentTime(b.fetched_at)+(error?' · '+error:'');
     const stage={1:'正常',0.75:'谨慎',0.5:'防守',0:'暂停'};
     reason.textContent='股票建议 '+(m.position*100).toFixed(1)+'%'+(m.score<=30?'，宏观分≤30，暂停新增股票投入':'')+'；国债10年收益率 '+b.yield_pct.toFixed(4)+'%，近20/60交易日 '+String(b.delta20_bp)+' / '+String(b.delta60_bp)+'基点；债基'+stage[b.factor]+'（投入系数 '+b.factor*100+'%）。'+b.reasons.join('；')+'。收益率下降通常利好已有债券价格，不能等同基金未来回报。';
     const text=doc.getElementById('__investment-amount').value;
@@ -86,12 +92,14 @@ export function createInvestmentPanel(doc, options) {
 export const INVESTMENT_CONTEXT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/investment-context-v2.json';
 export const INVESTMENT_CONTEXT_MAX_BYTES = 65536;
 const MACRO_CONTEXT_MODULES = ['pmi', 'ppi', 'fed', 'cpi', 'gdp'];
-const MACRO_CONTEXT_LABELS = { pmi: 'PMI（制造业景气）', ppi: 'PPI（工业品价格/盈利周期）', fed: '美联储潮汐（全球流动性）', cpi: 'CPI（通胀速度）', gdp: 'GDP（经济增长）' };
+const MACRO_CONTEXT_LABELS = { pmi: 'PMI（制造业景气）', ppi: 'PPI（工业品价格/盈利周期）', fed: '美联储潮汐（全球流动性）', cpi: 'CPI（通胀速度）', gdp: 'GDP（经济增长）', domestic: '国内资金环境（含M1/M2）' };
 const MACRO_CONTEXT_INPUT_LABELS = {
   pmi_manufacturing: ['制造业PMI', '新浪宏观数据'], pmi_non_manufacturing: ['非制造业PMI', '新浪宏观数据'],
   cpi: ['CPI（居民消费价格）', '新浪宏观数据'], ppi: ['PPI（工业生产者价格）', '新浪宏观数据'],
   gdp: ['GDP（经济增长）', '新浪宏观数据'], cn_bond_10y: ['中国10年期国债收益率', '新浪国债数据'],
   policy_rate: ['美国短期市场利率代理', 'Yahoo市场数据'], us_10y: ['美国10年期国债收益率', 'Yahoo市场数据'],
+  money_m1: ['M1同比', '东方财富（人民银行口径）'], money_m2: ['M2同比', '东方财富（人民银行口径）'],
+  cn_policy_rate: ['央行主要政策利率', '公开市场操作数据'], cn_reserve_ratio: ['人民币全面准备金率', '东方财富准备金数据'],
   dollar: ['美元指数', 'Yahoo市场数据'], balance_sheet: ['美联储总资产', 'FRED经济数据'],
 };
 const MACRO_CONTEXT_INPUTS = {
@@ -105,7 +113,32 @@ const MACRO_CONTEXT_INPUTS = {
   us_10y: ['fed', 'yahoo:^TNX', 'daily'],
   dollar: ['fed', 'yahoo:DX-Y.NYB', 'daily'],
   balance_sheet: ['fed', 'fred:WALCL', 'weekly'],
+  money_m1: ['domestic','eastmoney:money-supply','monthly'], money_m2: ['domestic','eastmoney:money-supply','monthly'],
+  cn_policy_rate: ['domestic','pbc:open-market-operations','daily'], cn_reserve_ratio: ['domestic','eastmoney:reserve-requirement','event'],
 };
+
+// 国内资金必须具有全部四项证据与完整子分，不能将缺项重新归一化。
+function validateDomesticRule(rule) {
+  const weights = {policy_rate:.30,reserve_ratio:.20,m1:.25,m2:.25}, d=rule.detail;
+  if (!d || !macroContextKeys(d.sub_scores,Object.keys(weights)) || !macroContextKeys(d.weights,Object.keys(weights))
+    || !d.parts || !Array.isArray(d.missing) || d.missing.length) macroContextFail();
+  let score=0;
+  for (const [key,weight] of Object.entries(weights)) {
+    const value=d.sub_scores[key],part=d.parts[key];
+    if (d.weights[key] !== weight || !Number.isFinite(value) || value<0 || value>100 || !part || part.status !== 'ok'
+      || !Number.isFinite(part.score) || Math.abs(value-part.score)>.011) macroContextFail();
+    score += value*weight;
+  }
+  if (Math.abs(score-rule.score)>.011) macroContextFail();
+}
+function domesticRuleText(rule) {
+  const labels={policy_rate:'央行政策利率',reserve_ratio:'全面准备金率',m1:'M1增长动能',m2:'M2增长动能'};
+  return Object.entries(labels).map(([key,label]) => {
+    const part=rule.detail.parts[key];
+    return label+' '+part.score.toFixed(2)+'分（国内资金权重'+(rule.detail.weights[key]*100).toFixed(0)+'%）：'+(part.note || '');
+  }).join('；')+'。M1−M2差值与北向参与证据未额外加权。';
+}
+
 function macroContextKeys(value, names) {
   return value && !Array.isArray(value) && typeof value === 'object'
     && Object.keys(value).sort().join('|') === names.slice().sort().join('|');
@@ -137,28 +170,34 @@ export function investmentContextProjection(value) {
 export function inspectInvestmentContext(value, now, calendar) {
   if (!macroContextKeys(value, ['schema_version','kind','rule_version','formula_version','input_policy','snapshot_id','as_of','built_at','trading_calendar','macro','bond','errors'])
       || value.schema_version !== 2 || value.kind !== 'touzi-investment-v2'
-      || value.formula_version !== 'touzi-macro-v1' || value.input_policy !== 'upstream-observed-live'
+      || !['touzi-macro-v1','touzi-macro-v2-liquidity'].includes(value.formula_version) || value.input_policy !== 'upstream-observed-live'
       || !/^[a-f0-9]{64}$/.test(value.snapshot_id || '')) macroContextFail();
   const macro = value.macro;
+  const liquidity = value.formula_version === 'touzi-macro-v2-liquidity';
+  const modules = liquidity ? [...MACRO_CONTEXT_MODULES,'domestic'] : MACRO_CONTEXT_MODULES;
   if (!macroContextKeys(macro, ['score','position','computed_at','status','regime','weights','rules','inputs','freshness'])
       || macro.freshness !== 'source-checked' || !macroContextText(macro.regime, 100)
-      || !macroContextKeys(macro.weights, MACRO_CONTEXT_MODULES) || !macroContextKeys(macro.rules, MACRO_CONTEXT_MODULES)) macroContextFail();
+      || !macroContextKeys(macro.weights, modules) || !macroContextKeys(macro.rules, modules)) macroContextFail();
+  if (liquidity) { const expected={pmi:.24,ppi:.20,fed:.16,cpi:.12,gdp:.08,domestic:.20}; for (const [key,weight] of Object.entries(expected)) if (Math.abs(macro.weights[key]-weight)>1e-8) macroContextFail(); }
   const projection = investmentContextProjection(value);
   const checked = validateInvestment(projection, now, calendar);
   if (![value.built_at, macro.computed_at, value.bond.fetched_at].every(stamp => macroContextTime(stamp, now))) macroContextFail();
   let totalWeight = 0, totalScore = 0;
-  for (const key of MACRO_CONTEXT_MODULES) {
+  for (const key of modules) {
     const rule = macro.rules[key], weight = macro.weights[key];
-    if (!macroContextKeys(rule, ['rule','score','state','explain']) || !macroContextText(rule.rule, 100)
+    if (!macroContextKeys(rule, key === 'domestic' ? ['rule','score','state','explain','detail'] : ['rule','score','state','explain']) || !macroContextText(rule.rule, 100)
         || !macroContextText(rule.state, 100) || !macroContextText(rule.explain, 5000)
         || !Number.isFinite(rule.score) || rule.score < 0 || rule.score > 100
         || !Number.isFinite(weight) || weight <= 0 || weight > 1) macroContextFail();
+    if (key === 'domestic') validateDomesticRule(rule);
     totalWeight += weight; totalScore += rule.score * weight;
   }
   if (Math.abs(totalWeight - 1) > 1e-8 || Math.abs(totalScore - macro.score) > 0.011) macroContextFail();
   if (!macro.inputs || typeof macro.inputs !== 'object' || Array.isArray(macro.inputs)
       || Object.keys(macro.inputs).length > 16) macroContextFail();
   for (const id of ['pmi_manufacturing','cpi','ppi','gdp','cn_bond_10y']) if (!Object.hasOwn(macro.inputs, id)) macroContextFail();
+  if (liquidity) for (const id of ['money_m1','money_m2','cn_policy_rate','cn_reserve_ratio']) if (!Object.hasOwn(macro.inputs,id)) macroContextFail();
+  if (!liquidity && Object.values(macro.inputs).some(input => input.module === 'domestic')) macroContextFail();
   if (!['policy_rate','us_10y','dollar','balance_sheet'].some(id => Object.hasOwn(macro.inputs, id))) macroContextFail();
   let fresh = checked.fresh;
   for (const [id, input] of Object.entries(macro.inputs)) {
@@ -261,6 +300,19 @@ export function createMacroEnvironment(doc, options) {
       } catch { return { value: investmentContextProjection(state.value), error: state.error || '历史宏观版本已超出可核验范围' }; }
     }, refreshContext: force => refresh(force) });
   function bind() {
+    // 同时兼容已发布旧 HTML，避免长说明挤压标题或时间溢出卡片。
+    if (!doc.getElementById('__macro-card-style')) {
+      const host = doc.head || doc.querySelector('main');
+      if (host) {
+        const style = macroContextElement(doc, 'style', '',
+          '[data-macro-card]{min-width:0}' +
+          '[data-macro-card] .kv{display:flex;flex-direction:column;align-items:flex-start;gap:6px}' +
+          '[data-macro-card] .kv b{flex-shrink:0}' +
+          '[data-macro-card] .kv span{overflow-wrap:anywhere}' +
+          '[data-macro-card="computed_at"] .big{font-size:20px;line-height:1.5;letter-spacing:0;overflow-wrap:normal;word-break:normal}');
+        style.setAttribute('id', '__macro-card-style'); host.appendChild(style);
+      }
+    }
     if (!overview.length && doc.querySelectorAll) {
       for (const card of doc.querySelectorAll('main .grid5 .card')) {
         const label = card.querySelector('.kv b');
@@ -304,14 +356,14 @@ export function createMacroEnvironment(doc, options) {
         detailStatus = macroContextElement(doc, 'p', 'small muted'); detailStatus.setAttribute('role', 'status'); detail.appendChild(detailStatus);
         detailSummary = macroContextElement(doc, 'p', 'big'); detail.appendChild(detailSummary);
         const grid = macroContextElement(doc, 'div', 'grid grid5'); grid.hidden = isDataPage; detail.appendChild(grid);
-        for (const key of MACRO_CONTEXT_MODULES) {
+        for (const key of [...MACRO_CONTEXT_MODULES,'domestic']) {
           const card = macroContextElement(doc, 'section', 'card'); card.setAttribute('data-macro-rule', key);
           card.appendChild(macroContextElement(doc, 'h4', '', MACRO_CONTEXT_LABELS[key]));
           const score = macroContextElement(doc, 'p', 'big'); card.appendChild(score);
           const weight = macroContextElement(doc, 'p', 'small muted'); card.appendChild(weight);
           const status = macroContextElement(doc, 'p', 'small'); card.appendChild(status);
           const explain = macroContextElement(doc, 'p', 'small muted'); card.appendChild(explain);
-          grid.appendChild(card); rules.set(key, { score, weight, status, explain });
+          grid.appendChild(card); rules.set(key, { card, score, weight, status, explain });
         }
         const sourceBox = macroContextElement(doc, 'details', ''); sourceBox.setAttribute('data-macro-sources', 'true');
         sourceBox.appendChild(macroContextElement(doc, 'summary', '', '逐项输入：观测期、获取时间与披露时间'));
@@ -331,12 +383,13 @@ export function createMacroEnvironment(doc, options) {
     const value = state.value, macro = value?.macro, history = !!(state.error || checked && !checked.fresh);
     state.status = !value ? state.error ? 'unavailable' : 'waiting' : history ? 'historical' : 'ok';
     const statusText = !value ? state.error || '宏观环境待核验，等待新版本'
-      : (history ? '历史参考，暂停当前自动建议' : '源已检查') + ' · 宏观计算 ' + macro.computed_at
-        + (state.error ? ' · ' + state.error : '');
+      : (history ? '历史参考，暂停当前自动建议' : '源已检查') + ' · 宏观计算（北京时间） ' + formatInvestmentTime(macro.computed_at)
+        + (state.error ? ' · ' + state.error : '') + (value?.formula_version === 'touzi-macro-v1' ? ' · 历史公式：未包含国内资金及M1/M2计分' : '');
     for (const item of overview) {
-      if (item.key === 'computed_at' && item.label) item.label.textContent = '宏观计算时间';
+      if (item.key === 'computed_at' && item.label) item.label.textContent = '宏观计算时间（北京时间）';
       item.value.textContent = !value ? '待核验' : item.key === 'score' ? macro.score.toFixed(2)
-        : item.key === 'position' ? (macro.position * 100).toFixed(1) + '%' : macro.computed_at;
+        : item.key === 'position' ? (macro.position * 100).toFixed(1) + '%' : formatInvestmentTime(macro.computed_at);
+      if (item.key === 'computed_at') item.value.setAttribute('title', macro?.computed_at || '待核验');
       if (item.note) item.note.textContent = statusText + (item.key === 'score' && macro ? ' · ' + macro.regime : '');
       item.card.setAttribute('data-macro-status', state.status);
       if (value) item.card.setAttribute('data-macro-snapshot', value.snapshot_id);
@@ -348,10 +401,11 @@ export function createMacroEnvironment(doc, options) {
       if (value) detail.setAttribute('data-macro-snapshot', value.snapshot_id);
       for (const [key, row] of rules) {
         const rule = macro?.rules[key];
+        row.card.hidden = key === 'domestic' && !rule;
         row.score.textContent = rule ? rule.score.toFixed(2) + ' / 100' : '待核验';
-        row.weight.textContent = rule ? '权重 ' + (macro.weights[key] * 100).toFixed(1) + '%' : '';
+        row.weight.textContent = rule ? '权重 ' + (macro.weights[key] * 100).toFixed(1) + '% · 总分贡献 ' + (rule.score * macro.weights[key]).toFixed(2) : '';
         row.status.textContent = rule?.state || '等待完整宏观版本';
-        row.explain.textContent = rule?.explain || '';
+        row.explain.textContent = (rule?.explain || '') + (key === 'domestic' && rule ? '\n' + domesticRuleText(rule) : '');
       }
       for (const [id, node] of inputs) node.hidden = !macro || !Object.hasOwn(macro.inputs, id);
       if (macro) for (const [id, input] of Object.entries(macro.inputs)) {

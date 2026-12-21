@@ -5,14 +5,19 @@
   "test-financial-ui.mjs": "7595f9e44a04b38a802ccad0da1e97306de020908a3d1cad7242eb80f564845a",
   "test-pick-financial.mjs": "f6f54b3dc73ddb0c88a419db03feafcc29073c36b5a6822e1ebcd97a7d17ace4",
   "test-close-browser.mjs": "c9561970a6bcec01687245570ee5d02f937a9c4da152ac41cafafc038933304e",
-  "test-macro-context.mjs": "26fd24b4c047894c8a6639455bc8466dff32daa2c13520fb0491684850474e55",
+  "test-macro-context.mjs": "813a2a11259b0be2f50723f9ac04e9040d674613589acd600b78c80a1f173a93",
   "macro-context-fixture.json": "52f8a3aa3654ac4d3adc17e9f3e2bbe78571a7466f7a2cf7438c13651e976ca9",
   "test-market-environment.mjs": "58c8777928e2b07db2db591e8131abcc769bf4b179d22814d761ce0ce72f6be1",
   "market-environment-fixture.json": "b7ea89dfcbbe22b16041afac8f3de08114462590680200b650389a0471c79ba0",
   "test-holding-policy.mjs": "8f6ca0881730a8fd7dafc77baa8777b94aaf246ffb27ec22fe909ec470b26a18",
   "test-holding-policy-browser.mjs": "018701bfb1406e31e856c4d1b822e36be1d5f1748a063bd8852e541b220afe2c",
   "test-holding-policy-integration.mjs": "a6c4ebd1fe2319533c490a51b01740948cec61a5838d6aa814ae75f2135cfb70",
-  "test-unified-selection.mjs": "efb86335702c9eab0213c7376be32a0bb04aca3c0b71c5cf21cec4ba4d95caba",
+  "test-unified-selection.mjs": "c0d3308e14dcaad559e2b9025ef67f18741d0d4c9eeecc45e11fa07070a892d1",
   "test-data-freshness.mjs": "7057ade29c7641a1550ed6962c8dafed1a646537d37a76b80b36cd052843208a",
-  "test-data-freshness-integration.mjs": "73c9f4874f539dce82eec1bad693a5bb787b80f3f0afd41c494f0f492637c1d5"
+  "test-data-freshness-integration.mjs": "73c9f4874f539dce82eec1bad693a5bb787b80f3f0afd41c494f0f492637c1d5",
+  "test-holding-review.mjs": "2e9668dfff04d522184415abddc369a053ebfca611ba6ddac169375458d959c5",
+  "test-holding-review-browser.mjs": "98304d59ea893bcc4997e883182e970a69b4b53dc669dba81efd43f435f8ef9f",
+  "test-holding-review-context.mjs": "0719bc2a2a83567a5c06ad140bed8e0bca7767698e6099354a38e4890c90b117",
+  "macro-liquidity-fixture.json": "5b65addf2b5ee0ef21a5baac152a2e2295c131fecca2dd8e3a5e0973cffd5f1c",
+  "capital-ranking-fixture.json": "b432f5987f299c0a983a00fed304110400e23868607436c4b1d266c0d4293c4c"
 }

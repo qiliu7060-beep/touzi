@@ -97,9 +97,12 @@ class MacroInputTests(unittest.TestCase):
     def test_same_actual_input_preserves_formula_and_historical_output(self):
         panel = macro_panel()
         panel["aligned"] = panel["raw"]
+        # 兼容五项公式仍须相同；新六项公式另由资金专项用例验证。
+        cfg = load_config()
+        cfg.macro_weights.pop("domestic", None)
         with patch("touzi.regime.build_cn_macro_panel", return_value=panel), patch("touzi.regime.fetch_fed_panel", return_value=fed_panel()):
-            before = build_macro_context(load_config(), as_of="2026-11-16")
-            after = build_macro_context(load_config(), as_of="2026-11-16", input_policy="upstream-observed-live")
+            before = build_macro_context(cfg, as_of="2026-11-16")
+            after = build_macro_context(cfg, as_of="2026-11-16", input_policy="upstream-observed-live")
         self.assertEqual(before.as_dict(), after.as_dict())
 
     def test_future_or_duplicate_current_observations_rejected(self):

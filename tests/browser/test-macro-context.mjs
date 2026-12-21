@@ -7,6 +7,9 @@ const helper = new URL('../lib/investment-browser.mjs', import.meta.url);
 const api = await import(existsSync(helper) ? helper.href : new URL('../../scripts/investment-browser.mjs', import.meta.url).href);
 const fixture = JSON.parse(readFileSync(new URL('./macro-context-fixture.json', import.meta.url), 'utf8'));
 const calendar = fixture.trading_calendar;
+assert.equal(api.formatInvestmentTime('2026-11-17T04:40:17.270984+08:00'), '2026-11-17 04:40:17');
+assert.equal(api.formatInvestmentTime('2026-11-16T20:40:17.270Z'), '2026-11-17 04:40:17');
+assert.equal(api.formatInvestmentTime('invalid'), '未知');
 const initial = Date.parse('2026-11-16T18:00:00+08:00');
 function signed(value) { value.snapshot_id = createHash('sha256').update(api.canonicalInvestmentContext(value)).digest('hex'); return value; }
 assert.equal((await api.validateInvestmentContext(fixture, initial, calendar, webcrypto)).fresh, true);
@@ -118,6 +121,12 @@ function page(path = '/live/index.html', marked = false) {
     + '<div class="card"><h3>数据新鲜度</h3><p>十类历史数据统计</p><p>宏观本质上不可能实时，不要指望它变快。<a href="data.html">详情</a></p></div>'
     + '<div id="sec-policy">历史政策内容</div></main>', path);
 }
+function liquidityFixture() { return JSON.parse(readFileSync(new URL('./macro-liquidity-fixture.json',import.meta.url),'utf8')); }
+const liquidity=liquidityFixture();
+assert.equal((await api.validateInvestmentContext(liquidity,initial,calendar,webcrypto)).fresh,true);
+for(const change of [x=>{delete x.macro.inputs.money_m1;},x=>{x.macro.rules.domestic.detail.sub_scores.m1=99;},x=>{x.formula_version='touzi-macro-v1';}]) {
+  const bad=structuredClone(liquidity);change(bad);await assert.rejects(api.validateInvestmentContext(signed(bad),initial,calendar,webcrypto));
+}
 async function exercise(create, label) {
   for (const marked of [false, true]) {
     const doc = page('/live/macro.html', marked); let clock = initial, requests = 0, fail = false, payload = structuredClone(fixture);
@@ -131,13 +140,16 @@ async function exercise(create, label) {
     assert.equal(requests, 1, label + ':三处只共享一次请求');
     assert.equal(score.textContent, '55.55');
     assert.equal(doc.querySelector('[data-macro-card="position"] .big').textContent, '64.1%');
-    assert.equal(doc.querySelector('[data-macro-card="computed_at"] .big').textContent, fixture.macro.computed_at);
+    assert.equal(doc.querySelector('[data-macro-card="computed_at"] .big').textContent, api.formatInvestmentTime(fixture.macro.computed_at));
+    assert.equal(doc.querySelector('[data-macro-card="computed_at"] .big').getAttribute('title'), fixture.macro.computed_at);
+    assert.match(doc.querySelector('[data-macro-card="computed_at"] .kv b').textContent, /北京时间/);
+    assert.equal(doc.querySelectorAll('#__macro-card-style').length, 1);
     assert.match(doc.getElementById('__investment-result').textContent, /1923.00元/);
     assert.equal(doc.getElementById('__investment-amount'), amount);
     assert.equal(doc.getElementById('private-input'), privateInput);
     assert.equal(doc.getElementById('sec-policy').textContent, '历史政策内容');
     assert.equal(doc.querySelectorAll('[data-macro-live-details]').length, 1);
-    assert.equal(doc.querySelectorAll('[data-macro-rule]').length, 5);
+    assert.equal(doc.querySelectorAll('[data-macro-rule]').length, 6);
     assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /观测期 2026-10-31/);
     assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /官方披露 未知/);
     const disclosure = doc.querySelector('[data-macro-sources]'); disclosure.open = true;
@@ -167,6 +179,13 @@ async function exercise(create, label) {
     assert.match(doc.getElementById('__investment-status').textContent, /暂停当前自动建议/);
     assert.ok(calls.every(call => call.init.redirect === 'manual' && call.init.cache === 'no-store'));
     assert.ok(calls.every(call => label.includes('cloud') ? call.url === '/api/investment/context' : call.url.endsWith('/investment-context-v2.json')));
+    const newDoc=page('/live/macro.html',marked);
+    const newController=create(newDoc,{path:newDoc.location.pathname,calendar,now:()=>initial,crypto:webcrypto,fetch:async()=>Response.json(liquidity)});
+    await newController.refresh();assert.equal(newController.state.status,'ok');
+    const domestic=newDoc.querySelector('[data-macro-rule="domestic"]');
+    assert.equal(domestic.hidden,false);assert.match(domestic.textContent,/M1增长动能/);assert.match(domestic.textContent,/M2增长动能/);assert.match(domestic.textContent,/20.0%/);
+    assert.match(newDoc.querySelector('[data-macro-input="money_m1"]').textContent,/东方财富/);
+
   }
 }
 await exercise(api.createMacroEnvironment, 'module');

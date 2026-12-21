@@ -1,5 +1,7 @@
 import { holdingPositionKey, holdingFeeKey, defaultHoldingPlan, evaluateHoldingPolicy, validHoldingAccount, validHoldingPlan } from './holding-policy.mjs';
 
+import { freezeHoldingBaseline, validateHoldingEvidence } from './holding-review.mjs';
+
 function hpBrowserNode(doc,parent,tag,id,text) {
   const node=doc.createElement(tag);if(id)node.id=id;if(text)node.textContent=text;if(parent)parent.appendChild(node);return node;
 }
@@ -15,6 +17,8 @@ async function hpBrowserRead(response,maximum=4*1024*1024) {
 }
 export function createHoldingPolicy(doc,options) {
   const now=options.now||Date.now;
+  const automaticMode=typeof options.getReviewContext==='function';
+  const evidence=new Map();let evidenceGeneration=null;
   const state={owner:null,actor:'',loaded:false,busy:false,error:'',uncertain:false,account:{revision:0,settings:null},plans:{},code:''};
   let generation=0,lastAttempt=null,accountDirty=false,planDirty=false,newRound=false,notifying=false,selectorKey='';
   const nodes={},main=doc.querySelector('main');let host=null;
@@ -27,6 +31,7 @@ export function createHoldingPolicy(doc,options) {
     const owner=raw&&typeof raw==='object'?(raw.userId||raw.id||raw.user_id||raw):raw||null;
     if(owner!==state.owner){
       generation++;Object.assign(state,{owner,actor:'',loaded:false,busy:false,error:'',uncertain:false,account:{revision:0,settings:null},plans:{},code:''});
+      evidence.clear();evidenceGeneration=null;
       lastAttempt=null;accountDirty=false;planDirty=false;newRound=false;selectorKey='';clearFields();
     }
     return generation;
@@ -48,7 +53,7 @@ export function createHoldingPolicy(doc,options) {
   if(main&&/(?:^|\/)my(?:\.html)?\/?$/.test(options.path||'')){
     host=hpBrowserNode(doc,null,'section','__holding-policy');host.className='card';main.insertBefore(host,main.firstChild);
     hpBrowserNode(doc,host,'h2','','持仓操作计划');
-    hpBrowserNode(doc,host,'p','','系统自动核验可计算的价格风险并给出主动作；未填写的资金及主观条件仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
+    hpBrowserNode(doc,host,'p','','系统自动核验价格风险；预期和低估值理由按数据复核，资金及行情主观判断仍待你确认，“持有观察”仅表示已核验部分未触发退出，不代表七条都安全。建议不会自动交易或修改持仓；实际成交后，请更新台账及本轮已实现净盈亏，再复核计划。');
     const account=hpBrowserNode(doc,host,'fieldset','');account.style.display='grid';account.style.gap='12px';hpBrowserNode(doc,account,'legend','','账户资料（按填写基准估算仓位）');
     input(account,'nav','当前账户总资产（元）');input(account,'cash','可用现金（元）');
     nodes.accountSave=button(account,'__holding-account-save','保存账户资料',()=>saveAccount());
@@ -58,14 +63,14 @@ export function createHoldingPolicy(doc,options) {
     nodes.code.addEventListener('change',()=>select(nodes.code.value));
     input(plan,'capital_base','本轮首次建仓时账户总资金（元）');
     input(plan,'realized_pnl','本轮已实现净盈亏（元，无卖出请确认填0）');
-    for(const [key,title] of [['buy_reason','买入理由'],['expectation','买入预期']]){
+    for(const [key,title] of [['buy_reason',automaticMode?'买入理由备注（选填；低估值由系统核验）':'买入理由'],['expectation',automaticMode?'预期备注（选填；目标由系统冻结）':'买入预期']]){
       const label=hpBrowserNode(doc,plan,'label','',title+' ');nodes[key]=hpBrowserNode(doc,label,'textarea','__holding-'+key);nodes[key].maxLength=512;
       nodes[key].addEventListener('input',()=>{planDirty=true;});
     }
     input(plan,'review_on','长期无行情的复核日期','date');
     const flags=[['bad_market_adverse','② 行情不好且走势对我不利'],['unclear_adverse','③ 看不懂走势且走势对我不利'],['expectation_failed','④ 没有实现买入预期'],['no_progress','⑤ 长时间没有行情'],['reason_changed','⑥ 买入理由不存在、变化或被澄清']];
     for(const [key,title] of flags){
-      const label=hpBrowserNode(doc,plan,'label','',title+' ');nodes[key]=hpBrowserNode(doc,label,'select','__holding-'+key);
+      const label=hpBrowserNode(doc,plan,'label','',title+' ');if(automaticMode&&['expectation_failed','reason_changed'].includes(key))label.hidden=true;nodes[key]=hpBrowserNode(doc,label,'select','__holding-'+key);
       for(const [value,text] of [['','待确认'],['false','否'],['true','是']]){const option=hpBrowserNode(doc,nodes[key],'option','',text);option.value=value;option.setAttribute('value',value);}
       nodes[key].addEventListener('change',()=>{planDirty=true;});
     }
@@ -81,6 +86,7 @@ export function createHoldingPolicy(doc,options) {
     nodes.status=hpBrowserNode(doc,host,'p','__holding-status');nodes.status.setAttribute('role','status');
     nodes.action=hpBrowserNode(doc,host,'h3','__holding-action');
     nodes.rules=hpBrowserNode(doc,host,'div','__holding-rules');
+    nodes.automatic=hpBrowserNode(doc,host,'p','__holding-automatic');
     nodes.result=hpBrowserNode(doc,host,'p','__holding-result');nodes.details=hpBrowserNode(doc,host,'p','__holding-details');
     hpBrowserNode(doc,host,'p','','第1条按本轮累计净亏达到初始总资金5%；第7条按当前持仓含费净亏严格超过10%。第4—6条本次只建议减半一次，多个条件不叠加。扣费净盈亏可为负；报价、费用和资产基准均是测算，实际可买卖数量与交割以券商为准。');
   }
@@ -97,12 +103,39 @@ export function createHoldingPolicy(doc,options) {
     nodes.allow_add.checked=plan.allow_add;nodes.capital_base.readOnly=!newRound&&plan.capital_base!==null;
     planDirty=false;
   }
+  function reviewContext(code){
+    try{return options.getReviewContext?.(code)||{};}catch{return {};}
+  }
+  // 只读取公开历史，私人基准和持仓不传给来源。每股节流并限制两个请求。
+  async function refreshEvidence(force=false){
+    const version=reset();if(!automaticMode||!state.owner||doc.hidden||evidenceGeneration===version)return false;
+    const pending=codes().slice(0,100).filter(code=>!evidence.has(code)||force||now()-evidence.get(code).attempt_at>=300000);
+    if(!pending.length)return false;evidenceGeneration=version;
+    async function worker(){
+      for(;;){
+        if(version!==reset()||doc.hidden)return;
+        const code=pending.shift();if(!code)return;
+        evidence.set(code,{value:null,error:'正在读取历史收盘证据',attempt_at:now()});
+        try{
+          const base=options.cloud?'':'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site';
+          const response=await options.fetch(base+'/api/holding-evidence?code='+code,{cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(12000)});
+          const value=await hpBrowserRead(response,256*1024);
+          if(!validateHoldingEvidence(value,code,now(),options.calendar))throw Error('历史收盘日期、价格或来源未通过核验');
+          if(version!==reset())return;
+          evidence.set(code,{value,error:'',attempt_at:now()});
+        }catch(error){if(version!==reset())return;evidence.set(code,{value:null,error:'自动复核历史待核验：'+error.message,attempt_at:now()});}
+      }
+    }
+    try{await Promise.all([worker(),worker()]);if(version===reset()){render();notify();}return true;}
+    finally{if(evidenceGeneration===version)evidenceGeneration=null;}
+  }
   function evaluate(code,quote){
     reset();const q=quote||(options.getQuotes?.()||{})[code]||null;
     const readState=state.loaded&&!state.uncertain?'ready':state.error||state.uncertain?'error':'loading';
     return evaluateHoldingPolicy({code,lots:lots(code),plan:state.plans[code]?.plan||null,account:state.account.settings,plan_read_state:readState,
       quote:q,now:now(),calendar:options.calendar,quote_fresh:!!q&&!!options.quoteFresh?.(q,now()),
-      fees:{buy:options.buyFees,sell:options.sellFees,key:feeKey()}});
+      fees:{buy:options.buyFees,sell:options.sellFees,key:feeKey()},
+      automatic_evidence:automaticMode?{...reviewContext(code),history:evidence.get(code)?.value||null}:undefined});
   }
   function render(){
     reset();if(!host)return;
@@ -113,7 +146,7 @@ export function createHoldingPolicy(doc,options) {
       if(!list.includes(state.code)){state.code=list[0]||'';newRound=false;planDirty=false;hydratePlan(true);}
       nodes.code.value=state.code;
     }
-    nodes.status.textContent=state.error||(!state.owner?'登录后可保存个人计划':!state.loaded?'正在读取个人计划…':'主观状态仅在你保存复核时更新；行情刷新不会再次减半');
+    nodes.status.textContent=state.error||(!state.owner?'登录后可保存个人计划':!state.loaded?'正在读取个人计划…':automaticMode?'人工项随保存复核更新；自动项按数据复核，固定目标不随行情刷新移动':'主观状态仅在你保存复核时更新；行情刷新不会再次减半');
     nodes.accountInfo.textContent=state.account.settings?.recorded_at?'资产基准填写于 '+state.account.settings.recorded_at+'，仓位按此基准估算':'尚未填写资产与现金；仓位百分比待补录';
     const disabled=!state.owner||!state.loaded||state.busy||state.uncertain;
     for(const key of ['code','nav','cash','capital_base','realized_pnl','buy_reason','expectation','review_on','add_budget','available_shares','allow_add','bad_market_adverse','unclear_adverse','expectation_failed','no_progress','reason_changed'])nodes[key].disabled=state.busy;
@@ -121,9 +154,12 @@ export function createHoldingPolicy(doc,options) {
     if(!state.code){nodes.action.textContent='请先录入持仓';nodes.rules.textContent='';nodes.result.textContent='';nodes.details.textContent='';return;}
     const r=evaluate(state.code),p=r.proposal||{},fmt=x=>Number.isFinite(x)?'¥'+x.toFixed(2):'待补录',qty=x=>Number.isSafeInteger(x)?x+' 股':'待核验';
     nodes.action.textContent=state.code+' · '+r.action;
+    const baseline=state.plans[state.code]?.plan?.automatic, auto=r.automatic_review,capital=reviewContext(state.code).capital;
+    nodes.automatic.textContent=automaticMode?(baseline?'固定参考：'+baseline.as_of+'（从复核日建立，非补填买入时预测）；20日 ¥'+baseline.target20.toFixed(2)+'，60日 ¥'+baseline.target60.toFixed(2)+'。':'尚无固定预测基准；取得可核验上行情景后保存计划建立参考。')+'20个交易日只提示进度，60个交易日主复核。'+(auto?[auto.expectation?.reason,auto.reason?.reason,...(auto.suggestions||[])].filter(Boolean).join('；'):'')+'；'+(evidence.get(state.code)?.error||'')+(capital?'；个股资金参考：'+(capital.detail||capital.status||'待核验')+'（不作为强制卖出条件）':''):'旧版人工复核计划';
     nodes.rules.textContent='';
     if(r.action==='持有观察')hpBrowserNode(doc,nodes.rules,'p','','条件性观察：价格止损已核验未触发；下列未确认项仍未覆盖，不能据此自动加仓。');
     for(const risk of r.historical_risks||[])hpBrowserNode(doc,nodes.rules,'p','','历史人工记录第'+risk.id+'条（'+risk.reviewed_at+'）；持仓或费率变化后待重新确认，不作为当前触发或重复减半依据。');
+    for(const item of auto?.missing||[])hpBrowserNode(doc,nodes.rules,'p','','自动建议缺项：'+item);
     for(const rule of r.rules||[])hpBrowserNode(doc,nodes.rules,'p','',rule.id+' · '+rule.condition+'：'+(!rule.known?'待确认':rule.hit?'已触发':'未触发')+'；'+(rule.reason||''));
     const noPlan=['待复核','历史风险待确认'].includes(r.action);
     nodes.result.textContent='参考操作价 '+fmt(r.price)+'；'+(noPlan?'未生成操作计划；当前持股 '+qty(r.position?.shares):p.side==='none'?'本次无交易（0 股）；持股 '+qty(p.remaining_shares):'计划 '+qty(p.desired_shares)+'；当前可操作 '+qty(p.shares)+'；操作后 '+qty(p.remaining_shares))+'；仓位 '+(Number.isFinite(p.weight_after)?(p.weight_after*100).toFixed(2)+'%（按填写资产估算）':'待填写账户总资产');
@@ -140,6 +176,7 @@ export function createHoldingPolicy(doc,options) {
   }
   async function refresh(force=false){
     const version=reset();render();
+    if(automaticMode)void refreshEvidence(force);
     if(!state.owner||state.busy||state.loaded&&!force||state.uncertain&&!force||!force&&lastAttempt!==null&&now()-lastAttempt<30000)return false;
     const readback=force&&state.uncertain;
     lastAttempt=now();state.busy=true;render();
@@ -197,6 +234,7 @@ export function createHoldingPolicy(doc,options) {
     reset();if(!host||!state.code)return false;
     const current=state.plans[state.code]?.plan,base=!newRound&&current||defaultHoldingPlan(state.code);
     const plan={...base,code:state.code};
+    if(automaticMode){plan.schema_version=2;plan.automatic=base.automatic||null;}
     if(newRound||!current)plan.cycle_id='round-'+now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
     for(const key of ['capital_base','realized_pnl','add_budget','available_shares'])plan[key]=numberValue(nodes[key]);
     for(const key of ['buy_reason','expectation'])plan[key]=nodes[key].value.trim();
@@ -204,12 +242,17 @@ export function createHoldingPolicy(doc,options) {
     if(Object.keys(base.checks).some(key=>!['','true','false'].includes(nodes[key].value))){state.error='主观状态只能选择是、否或待确认';render();return false;}
     plan.checks=Object.fromEntries(Object.keys(base.checks).map(key=>[key,nodes[key].value===''?null:nodes[key].value==='true']));
     plan.reviewed_at=new Date(now()).toISOString();plan.position_key=holdingPositionKey(lots());plan.fees_key=feeKey();
+    if(automaticMode){
+      // 自动项不用主观是/否替代；普通复核保留原始冻结目标。
+      plan.checks.expectation_failed=null;plan.checks.reason_changed=null;
+      if(!plan.automatic){const context=reviewContext(state.code);plan.automatic=freezeHoldingBaseline({code:state.code,target:context.target,position_key:plan.position_key,valuation:context.valuation,now:now()});}
+    }
     const shares=lots().reduce((sum,r)=>sum+Number(r['股数']),0);plan.reviewed_shares=Number.isSafeInteger(shares)&&shares>0?shares:null;
     if(!validHoldingPlan(plan,now())){state.error='计划资料无效，请核对资金、股数、日期和备注；无卖出请确认已实现净盈亏填0';render();return false;}
     if(!newRound&&current?.capital_base!==null&&current?.capital_base!==undefined&&plan.capital_base!==current.capital_base){state.error='本轮资金基准已固定，请使用“开始新一轮／更正资金基准”';render();return false;}
     return persist('plan',plan);
   }
   reset();render();
-  return {state,refresh,render,evaluate,select,saveAccount,savePlan};
+  return {state,refresh,refreshEvidence,render,evaluate,select,saveAccount,savePlan};
 }
 

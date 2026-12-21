@@ -1,0 +1,1500 @@
+{
+  "description": "Deterministic synthetic public data; not actual stock or measured performance.",
+  "input": {
+    "as_of": "2026-10-23",
+    "prices": [
+      {
+        "date": "2026-09-04",
+        "close": 100.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-07",
+        "close": 101.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-08",
+        "close": 102.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-09",
+        "close": 103.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-10",
+        "close": 104.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-11",
+        "close": 105.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-14",
+        "close": 106.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-15",
+        "close": 107.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-16",
+        "close": 108.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-17",
+        "close": 109.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-18",
+        "close": 110.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-21",
+        "close": 111.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-22",
+        "close": 112.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-23",
+        "close": 113.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-24",
+        "close": 114.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-28",
+        "close": 115.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-29",
+        "close": 116.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-09-30",
+        "close": 117.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-08",
+        "close": 118.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-09",
+        "close": 119.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-12",
+        "close": 120.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-13",
+        "close": 121.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-14",
+        "close": 122.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-15",
+        "close": 123.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-16",
+        "close": 124.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-19",
+        "close": 125.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-20",
+        "close": 126.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-21",
+        "close": 127.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-22",
+        "close": 128.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      },
+      {
+        "date": "2026-10-23",
+        "close": 129.0,
+        "volume": 100.0,
+        "amount": 1000.0
+      }
+    ],
+    "households": [
+      {
+        "report_date": "2026-09-30",
+        "disclosed_at": "2026-10-21",
+        "count": 900.0,
+        "scope": "same",
+        "comparable": true
+      },
+      {
+        "report_date": "2026-06-30",
+        "disclosed_at": "2026-08-21",
+        "count": 1000.0,
+        "scope": "same",
+        "comparable": true
+      }
+    ],
+    "holders": [
+      {
+        "report_date": "2026-09-30",
+        "disclosed_at": "2026-10-21",
+        "float_shares": 10000.0,
+        "complete": true,
+        "holders": [
+          {
+            "name": "股东0",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 1
+          },
+          {
+            "name": "股东1",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 2
+          },
+          {
+            "name": "股东2",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 3
+          },
+          {
+            "name": "股东3",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 4
+          },
+          {
+            "name": "股东4",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 5
+          },
+          {
+            "name": "股东5",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 6
+          },
+          {
+            "name": "股东6",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 7
+          },
+          {
+            "name": "股东7",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 8
+          },
+          {
+            "name": "股东8",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 9
+          },
+          {
+            "name": "股东9",
+            "nature": "保险产品",
+            "holding_shares": 110.0,
+            "float_ratio": 1.1,
+            "eligible": true,
+            "rank": 10
+          }
+        ]
+      },
+      {
+        "report_date": "2026-06-30",
+        "disclosed_at": "2026-08-21",
+        "float_shares": 10000.0,
+        "complete": true,
+        "holders": [
+          {
+            "name": "股东0",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 1
+          },
+          {
+            "name": "股东1",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 2
+          },
+          {
+            "name": "股东2",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 3
+          },
+          {
+            "name": "股东3",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 4
+          },
+          {
+            "name": "股东4",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 5
+          },
+          {
+            "name": "股东5",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 6
+          },
+          {
+            "name": "股东6",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 7
+          },
+          {
+            "name": "股东7",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 8
+          },
+          {
+            "name": "股东8",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 9
+          },
+          {
+            "name": "股东9",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 10
+          }
+        ]
+      },
+      {
+        "report_date": "2026-03-31",
+        "disclosed_at": "2026-04-21",
+        "float_shares": 10000.0,
+        "complete": true,
+        "holders": [
+          {
+            "name": "股东0",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 1
+          },
+          {
+            "name": "股东1",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 2
+          },
+          {
+            "name": "股东2",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 3
+          },
+          {
+            "name": "股东3",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 4
+          },
+          {
+            "name": "股东4",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 5
+          },
+          {
+            "name": "股东5",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 6
+          },
+          {
+            "name": "股东6",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 7
+          },
+          {
+            "name": "股东7",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 8
+          },
+          {
+            "name": "股东8",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 9
+          },
+          {
+            "name": "股东9",
+            "nature": "保险产品",
+            "holding_shares": 100.0,
+            "float_ratio": 1.0,
+            "eligible": true,
+            "rank": 10
+          }
+        ]
+      }
+    ],
+    "evidence": {
+      "prices": {
+        "source": "fixture:public",
+        "fetched_at": "2026-10-23T18:00:00+08:00",
+        "fetch_status": "network",
+        "rows": [
+          {
+            "date": "2026-09-04",
+            "close": 100.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-07",
+            "close": 101.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-08",
+            "close": 102.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-09",
+            "close": 103.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-10",
+            "close": 104.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-11",
+            "close": 105.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-14",
+            "close": 106.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-15",
+            "close": 107.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-16",
+            "close": 108.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-17",
+            "close": 109.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-18",
+            "close": 110.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-21",
+            "close": 111.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-22",
+            "close": 112.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-23",
+            "close": 113.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-24",
+            "close": 114.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-28",
+            "close": 115.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-29",
+            "close": 116.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-30",
+            "close": 117.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-08",
+            "close": 118.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-09",
+            "close": 119.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-12",
+            "close": 120.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-13",
+            "close": 121.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-14",
+            "close": 122.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-15",
+            "close": 123.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-16",
+            "close": 124.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-19",
+            "close": 125.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-20",
+            "close": 126.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-21",
+            "close": 127.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-22",
+            "close": 128.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-23",
+            "close": 129.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          }
+        ],
+        "observation_date": "2026-10-23"
+      },
+      "households": {
+        "source": "fixture:public",
+        "fetched_at": "2026-10-23T18:00:00+08:00",
+        "fetch_status": "network",
+        "rows": [
+          {
+            "report_date": "2026-09-30",
+            "disclosed_at": "2026-10-21",
+            "count": 900.0,
+            "scope": "same",
+            "comparable": true
+          },
+          {
+            "report_date": "2026-06-30",
+            "disclosed_at": "2026-08-21",
+            "count": 1000.0,
+            "scope": "same",
+            "comparable": true
+          }
+        ],
+        "observation_date": "2026-09-30"
+      },
+      "holders": {
+        "source": "fixture:public",
+        "fetched_at": "2026-10-23T18:00:00+08:00",
+        "fetch_status": "network",
+        "rows": [
+          {
+            "report_date": "2026-09-30",
+            "disclosed_at": "2026-10-21",
+            "float_shares": 10000.0,
+            "complete": true,
+            "holders": [
+              {
+                "name": "股东0",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 1
+              },
+              {
+                "name": "股东1",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 2
+              },
+              {
+                "name": "股东2",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 3
+              },
+              {
+                "name": "股东3",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 4
+              },
+              {
+                "name": "股东4",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 5
+              },
+              {
+                "name": "股东5",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 6
+              },
+              {
+                "name": "股东6",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 7
+              },
+              {
+                "name": "股东7",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 8
+              },
+              {
+                "name": "股东8",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 9
+              },
+              {
+                "name": "股东9",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 10
+              }
+            ]
+          },
+          {
+            "report_date": "2026-06-30",
+            "disclosed_at": "2026-08-21",
+            "float_shares": 10000.0,
+            "complete": true,
+            "holders": [
+              {
+                "name": "股东0",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 1
+              },
+              {
+                "name": "股东1",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 2
+              },
+              {
+                "name": "股东2",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 3
+              },
+              {
+                "name": "股东3",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 4
+              },
+              {
+                "name": "股东4",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 5
+              },
+              {
+                "name": "股东5",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 6
+              },
+              {
+                "name": "股东6",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 7
+              },
+              {
+                "name": "股东7",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 8
+              },
+              {
+                "name": "股东8",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 9
+              },
+              {
+                "name": "股东9",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 10
+              }
+            ]
+          },
+          {
+            "report_date": "2026-03-31",
+            "disclosed_at": "2026-04-21",
+            "float_shares": 10000.0,
+            "complete": true,
+            "holders": [
+              {
+                "name": "股东0",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 1
+              },
+              {
+                "name": "股东1",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 2
+              },
+              {
+                "name": "股东2",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 3
+              },
+              {
+                "name": "股东3",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 4
+              },
+              {
+                "name": "股东4",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 5
+              },
+              {
+                "name": "股东5",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 6
+              },
+              {
+                "name": "股东6",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 7
+              },
+              {
+                "name": "股东7",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 8
+              },
+              {
+                "name": "股东8",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 9
+              },
+              {
+                "name": "股东9",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 10
+              }
+            ]
+          }
+        ],
+        "observation_date": "2026-09-30"
+      }
+    }
+  },
+  "capital_analysis": {
+    "schema_version": 1,
+    "rule_version": "capital-ranking-v1",
+    "status": "ok",
+    "score": 82.5,
+    "as_of": "2026-10-23",
+    "parts": {
+      "volume_direction": {
+        "weight": 0.3,
+        "status": "ok",
+        "score": 100.0,
+        "value": {
+          "up_amount_ratio": 1.0,
+          "sample_days": 20
+        },
+        "note": "上涨日成交额分布代理，非主动资金净流入"
+      },
+      "volume_activity": {
+        "weight": 0.1,
+        "status": "ok",
+        "score": 50.0,
+        "value": {
+          "volume_ratio": 1.0,
+          "return5": 0.040322580645161255
+        },
+        "note": "5日与此前20日窗口不重叠；极端放量扣分"
+      },
+      "households": {
+        "weight": 0.25,
+        "status": "ok",
+        "score": 75.0,
+        "value": {
+          "change_pct": -9.999999999999998,
+          "report_dates": [
+            "2026-09-30",
+            "2026-06-30"
+          ]
+        },
+        "note": "户数集中趋势偏好，不等于吸筹"
+      },
+      "holder_change": {
+        "weight": 0.25,
+        "status": "ok",
+        "score": 75.0,
+        "value": {
+          "change_pp": 1.0,
+          "common_count": 10
+        },
+        "note": "仅共同可比股东持股变化，非二级市场净买入"
+      },
+      "holder_continuity": {
+        "weight": 0.1,
+        "status": "ok",
+        "score": 100.0,
+        "value": {
+          "retention_ratio": 1.0
+        },
+        "note": "连续三期前十名单，不代表持股期间没有交易"
+      }
+    },
+    "evidence": {
+      "prices": {
+        "source": "fixture:public",
+        "fetched_at": "2026-10-23T18:00:00+08:00",
+        "fetch_status": "network",
+        "rows": [
+          {
+            "date": "2026-09-04",
+            "close": 100.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-07",
+            "close": 101.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-08",
+            "close": 102.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-09",
+            "close": 103.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-10",
+            "close": 104.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-11",
+            "close": 105.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-14",
+            "close": 106.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-15",
+            "close": 107.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-16",
+            "close": 108.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-17",
+            "close": 109.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-18",
+            "close": 110.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-21",
+            "close": 111.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-22",
+            "close": 112.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-23",
+            "close": 113.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-24",
+            "close": 114.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-28",
+            "close": 115.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-29",
+            "close": 116.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-09-30",
+            "close": 117.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-08",
+            "close": 118.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-09",
+            "close": 119.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-12",
+            "close": 120.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-13",
+            "close": 121.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-14",
+            "close": 122.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-15",
+            "close": 123.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-16",
+            "close": 124.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-19",
+            "close": 125.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-20",
+            "close": 126.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-21",
+            "close": 127.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-22",
+            "close": 128.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          },
+          {
+            "date": "2026-10-23",
+            "close": 129.0,
+            "volume": 100.0,
+            "amount": 1000.0
+          }
+        ],
+        "observation_date": "2026-10-23"
+      },
+      "households": {
+        "source": "fixture:public",
+        "fetched_at": "2026-10-23T18:00:00+08:00",
+        "fetch_status": "network",
+        "rows": [
+          {
+            "report_date": "2026-09-30",
+            "disclosed_at": "2026-10-21",
+            "count": 900.0,
+            "scope": "same",
+            "comparable": true
+          },
+          {
+            "report_date": "2026-06-30",
+            "disclosed_at": "2026-08-21",
+            "count": 1000.0,
+            "scope": "same",
+            "comparable": true
+          }
+        ],
+        "observation_date": "2026-09-30"
+      },
+      "holders": {
+        "source": "fixture:public",
+        "fetched_at": "2026-10-23T18:00:00+08:00",
+        "fetch_status": "network",
+        "rows": [
+          {
+            "report_date": "2026-09-30",
+            "disclosed_at": "2026-10-21",
+            "float_shares": 10000.0,
+            "complete": true,
+            "holders": [
+              {
+                "name": "股东0",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 1
+              },
+              {
+                "name": "股东1",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 2
+              },
+              {
+                "name": "股东2",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 3
+              },
+              {
+                "name": "股东3",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 4
+              },
+              {
+                "name": "股东4",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 5
+              },
+              {
+                "name": "股东5",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 6
+              },
+              {
+                "name": "股东6",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 7
+              },
+              {
+                "name": "股东7",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 8
+              },
+              {
+                "name": "股东8",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 9
+              },
+              {
+                "name": "股东9",
+                "nature": "保险产品",
+                "holding_shares": 110.0,
+                "float_ratio": 1.1,
+                "eligible": true,
+                "rank": 10
+              }
+            ]
+          },
+          {
+            "report_date": "2026-06-30",
+            "disclosed_at": "2026-08-21",
+            "float_shares": 10000.0,
+            "complete": true,
+            "holders": [
+              {
+                "name": "股东0",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 1
+              },
+              {
+                "name": "股东1",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 2
+              },
+              {
+                "name": "股东2",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 3
+              },
+              {
+                "name": "股东3",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 4
+              },
+              {
+                "name": "股东4",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 5
+              },
+              {
+                "name": "股东5",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 6
+              },
+              {
+                "name": "股东6",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 7
+              },
+              {
+                "name": "股东7",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 8
+              },
+              {
+                "name": "股东8",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 9
+              },
+              {
+                "name": "股东9",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 10
+              }
+            ]
+          },
+          {
+            "report_date": "2026-03-31",
+            "disclosed_at": "2026-04-21",
+            "float_shares": 10000.0,
+            "complete": true,
+            "holders": [
+              {
+                "name": "股东0",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 1
+              },
+              {
+                "name": "股东1",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 2
+              },
+              {
+                "name": "股东2",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 3
+              },
+              {
+                "name": "股东3",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 4
+              },
+              {
+                "name": "股东4",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 5
+              },
+              {
+                "name": "股东5",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 6
+              },
+              {
+                "name": "股东6",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 7
+              },
+              {
+                "name": "股东7",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 8
+              },
+              {
+                "name": "股东8",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 9
+              },
+              {
+                "name": "股东9",
+                "nature": "保险产品",
+                "holding_shares": 100.0,
+                "float_ratio": 1.0,
+                "eligible": true,
+                "rank": 10
+              }
+            ]
+          }
+        ],
+        "observation_date": "2026-09-30"
+      }
+    },
+    "missing": []
+  }
+}

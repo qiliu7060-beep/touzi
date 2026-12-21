@@ -22,6 +22,7 @@ import pandas as pd
 
 from .regime import MACRO_LABELS
 from .plans import evaluate_sell
+from .signals.capital import capital_sort_key
 
 CN_NUMS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
            "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"]
@@ -703,7 +704,8 @@ def render_stocks(scores: pd.DataFrame, top: int = 50,
             elif c in ("代码", "名称", "行业"):
                 tds.append(f'<td class="l">{_esc(v)}</td>')
             elif c.endswith("状态"):
-                tds.append(f'<td><span class="muted small">{_esc(v)}</span></td>')
+                label = {"ok": "已评估", "partial": "待评估（部分数据）", "unavailable": "待评估"}.get(str(v), v) if c == "资金状态" else v
+                tds.append(f'<td><span class="muted small">{_esc(label)}</span></td>')
             elif "分" in c and c != "总分":
                 tds.append(f"<td>{_f(v, 1)}</td>")
             elif isinstance(v, float):
@@ -786,6 +788,9 @@ def _plan_table(df: pd.DataFrame, cols: list[str], max_rows: int = 60) -> str:
                 tds.append(f'<td class="l"><span class="pill {cls}">{_esc(v)}</span></td>')
             elif c == "总分":
                 tds.append(f"<td>{_pill(v)}</td>")
+            elif c == "资金状态":
+                label = {"ok": "已评估", "partial": "待评估（部分数据）", "unavailable": "待评估"}.get(str(v), v)
+                tds.append(f'<td>{_esc(label)}</td>')
             elif c in ("代码", "名称"):
                 tds.append(f'<td class="l">{_esc(v)}</td>')
             elif c in ("未通过的门槛", "触发的卖出条件", "预警", "理由"):
@@ -1053,7 +1058,7 @@ def render_track(track: pd.DataFrame | None, no: str = "六",
         return ""
     COLS = ["代码", "名称", "建议动作", "现价", "持仓成本", "浮动盈亏%",
             "PE_TTM", "PB", "股息率%", "PE历史分位", "PB历史分位", "PE×PB",
-            "总分", "宏观背景分", "未通过的门槛", "触发的卖出条件", "预警", "理由"]
+            "总分", "资金分", "资金状态", "资金数据日", "宏观背景分", "未通过的门槛", "触发的卖出条件", "预警", "理由"]
     counts = track["建议动作"].value_counts().to_dict()
     brief = "　".join(
         '<span class="pill {}">{} {}</span>'.format(
@@ -1314,7 +1319,7 @@ def render_overview(
     d = macro.as_dict() if macro is not None else {}
     act_txt = watch_txt = "—"
     ready_n = near_n = watch_n = 0
-    top_rows: list[tuple[str, str, float, str]] = []
+    top_rows: list[dict[str, Any]] = []
     if track is not None and len(track):
         for _, r in track.iterrows():
             a = str(r.get("建议动作") or "")
@@ -1326,11 +1331,13 @@ def render_overview(
                 watch_n += 1
             if a in ("建仓", "接近建仓"):
                 try:
-                    top_rows.append((str(r.get("代码")), str(r.get("名称")),
-                                     float(r.get("总分")), a))
+                    top_rows.append({"code": str(r.get("代码")), "name": str(r.get("名称")),
+                                     "total": float(r.get("总分")), "action": a,
+                                     "grade": r.get("评级"), "capital_score": r.get("资金分"),
+                                     "capital_status": r.get("资金状态")})
                 except Exception:  # noqa: BLE001
                     pass
-        top_rows.sort(key=lambda x: -x[2])
+        top_rows.sort(key=capital_sort_key)
 
     pnl_txt = cost_txt = mv_txt = "还没录入持仓"
     pnl_cls = "muted"
@@ -1402,10 +1409,11 @@ def render_overview(
     ])
 
     picks = "".join(
-        f'<div class="kv"><span><b>{_esc(code)}</b> {_esc(name)}</span>'
-        f'<span><span class="pill {"great" if act == "建仓" else "mid"}">{_esc(act)}</span>'
-        f'　<b>{score:.1f}</b></span></div>'
-        for code, name, score, act in top_rows[:8]
+        f'<div class="kv"><span><b>{_esc(row["code"])}</b> {_esc(row["name"])}</span>'
+        f'<span><span class="pill {"great" if row["action"] == "建仓" else "mid"}">{_esc(row["action"])}</span>'
+        f'　基本面 <b>{_f(row["total"], 1)}</b>'
+        f'　资金 {_f(row["capital_score"], 1) if row["capital_status"] == "ok" else "待评估"}</span></div>'
+        for row in top_rows[:8]
     ) or '<p class="muted small">候选池里目前没有建仓/接近建仓的标的。</p>'
 
     fresh_txt = "—"
@@ -1426,7 +1434,7 @@ def render_overview(
                 '（台账为空时这里也自然是空的——先去「我的持仓」录入。）</p>')
         + "</div>"
         '<div class="grid grid2">'
-        '<div class="card"><h3>候选建仓（按总分）</h3>'
+        '<div class="card"><h3>候选建仓（资格、评级及资金排序）</h3>'
         f'<p class="small muted">建仓 {ready_n} 只　·　接近建仓 {near_n} 只　·　观望 {watch_n} 只　'
         f'→ <a href="/pick">去「选股 · 勾选建仓」把它们加进持仓</a></p>'
         f"{picks}</div>"

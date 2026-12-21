@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("browser-test-runtime.mjs", "browser-test-sync.mjs", "test-holdings-actions.mjs", "test-financial-ui.mjs", "test-pick-financial.mjs", "test-close-browser.mjs", "test-macro-context.mjs", "macro-context-fixture.json", "test-market-environment.mjs", "market-environment-fixture.json", "test-holding-policy.mjs", "test-holding-policy-browser.mjs", "test-holding-policy-integration.mjs", "test-unified-selection.mjs", "test-data-freshness.mjs", "test-data-freshness-integration.mjs")
+FILES = ("browser-test-runtime.mjs", "browser-test-sync.mjs", "test-holdings-actions.mjs", "test-financial-ui.mjs", "test-pick-financial.mjs", "test-close-browser.mjs", "test-macro-context.mjs", "macro-context-fixture.json", "macro-liquidity-fixture.json", "capital-ranking-fixture.json",  "test-market-environment.mjs", "market-environment-fixture.json", "test-holding-review.mjs", "test-holding-review-browser.mjs", "test-holding-review-context.mjs", "test-holding-policy.mjs", "test-holding-policy-browser.mjs", "test-holding-policy-integration.mjs", "test-unified-selection.mjs", "test-data-freshness.mjs", "test-data-freshness-integration.mjs")
 
 
 def main():

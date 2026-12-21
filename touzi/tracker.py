@@ -40,6 +40,7 @@ import pandas as pd
 
 from .config import PROJECT_ROOT
 from .plans import PlanDecision, decide, plan_settings
+from .signals.capital import capital_sort_key
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ HOLDING_COLUMNS = ["代码", "名称", "买入日期", "买入价", "股数", "�
 TRACKING_COLUMNS = [
     "代码", "名称", "行业", "建议动作",
     "现价", "持仓成本", "浮动盈亏%",
-    "总分", "评级",
+    "总分", "评级", "资金分", "资金状态", "资金数据日",
     "PE_TTM", "PB", "股息率%", "PE历史分位", "PB历史分位", "PE×PB",
     "宏观背景分",
     "未通过的门槛", "触发的卖出条件", "预警", "理由",
@@ -259,6 +260,9 @@ class Tracker:
         show_rank = _rank_on and rank_pct is not None
         ratio = (f"{decision.buy_hits}/{len(decision.buy_checks)}"
                  + (f"（排名前 {rank_pct:.0%}）" if show_rank else ""))
+        capital = getattr(score, "capital_analysis", None) or {}
+        capital_status = capital.get("status", "unavailable")
+        capital_score = _r(capital.get("score"), 2) if capital_status == "ok" else None
         return {
             "代码": score.code,
             "名称": score.name,
@@ -269,6 +273,9 @@ class Tracker:
             "浮动盈亏%": None if decision.pnl is None else round(decision.pnl * 100, 2),
             "总分": _r(decision.total, 2),
             "评级": getattr(score, "grade", ""),
+            "资金分": capital_score,
+            "资金状态": capital_status,
+            "资金数据日": capital.get("as_of") or "",
             "PE_TTM": _r(pe, 2),
             "PB": _r(pb, 2),
             "股息率%": _r(getattr(score, "dividend_yield", float("nan")), 3),
@@ -323,12 +330,14 @@ class Tracker:
                        rank_pct=rank_pct.get(s.code), price=getattr(s, "price", None))
             cand_decisions.append((s, d))
 
-        # 动作优先级：建仓 > 接近建仓 > 观望 > 回避（同级内按总分降序）
-        _PRIORITY = {"建仓": 0, "接近建仓": 1, "观望": 2, "回避": 3}
-        cand_decisions.sort(key=lambda sd: (
-            _PRIORITY.get(sd[1].action, 9),
-            -(float(getattr(sd[0], "total", 0) or 0)),
-        ))
+        # 资金只参与同资格及评级的候选排序，不改变原总分和买卖门槛。
+        cand_decisions.sort(key=lambda sd: capital_sort_key({
+            "code": sd[0].code,
+            "action": sd[1].action,
+            "total": getattr(sd[0], "total", None),
+            "grade": getattr(sd[0], "grade", None),
+            "capital_analysis": getattr(sd[0], "capital_analysis", None),
+        }))
         chosen = cand_decisions[: max(0, top)]
         buy_n = sum(1 for _, d in chosen if d.action == "建仓")
         near_n = sum(1 for _, d in chosen if d.action == "接近建仓")

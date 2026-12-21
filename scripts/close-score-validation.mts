@@ -1,5 +1,5 @@
-import { validateCloseMacroBasis } from './close-browser.mjs';
 import { validateIndicatorEvidence } from './pick-financial.mjs';
+import { validateCloseMacroBasis, validateCapitalIndex, validateCapitalAnalysis } from './close-browser.mjs';
 import { marketClock, validCalendar } from './market-calendar.mjs';
 
 export const CLOSE_KIND = 'touzi-close-v1';
@@ -15,7 +15,7 @@ const BASE_BUY_KEYS = ['total', 'quality', 'pe_percentile', 'pb_percentile',
 const PRIVATE_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'holdings', 'ledger',
   'owner', 'owner_id', 'user_id', 'email', 'buy_price', 'buy_date', 'shares', '买入价', '买入日期', '股数']);
 type JsonObject = Record<string, unknown>;
-export type CloseIndex = { code: string; name: string; action: string; total: number | null; shard: string };
+export type CloseIndex = { code: string; name: string; action: string; total: number | null; shard: string; grade?: string; capital_score?: number | null; capital_status?: string };
 export type CloseShard = { path: string; sha256: string; codes: string[] };
 export type CloseManifest = {
   schema_version: 1; kind: string; score_date: string; quote_at: string; built_at: string;
@@ -112,6 +112,7 @@ export function validateCloseManifest(value: unknown, now = Date.now()): CloseMa
   const found = new Set<string>();
   for (const raw of data.index) {
     const row = closeObject(raw);
+    validateCapitalIndex(row);
     requireClose(code(row.code) && !found.has(row.code) && text(row.name, 100)
       && CLOSE_ACTIONS.includes(String(row.action)) && finite(row.total) && score(row.total) && typeof row.shard === 'string'
       && membership.get(row.code) === row.shard);
@@ -206,6 +207,7 @@ export function validateClosePart(value: unknown, manifest: CloseManifest, descr
     for (const key of ['quality', 'valuation', 'dividend', 'policy']) if (item[key] !== undefined) requireClose(score(item[key]));
     for (const key of ['pe', 'pb', 'dy']) requireClose(nullableNumber(item[key]));
     requireClose(text(item.industry, 100) && text(item.grade, 10));
+    validateCapitalAnalysis(item, row, manifest.score_date, manifest.built_at);
     const buyChecks = validateChecks(item.buy_checks, true), sellChecks = validateChecks(item.sell_checks, false);
     validateFinancial(item, built, buyChecks, manifest.plan);
     validateCloseMacroBasis(manifest,buyChecks,sellChecks);

@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
     paths:
+      - 'touzi/signals/capital.py'
+      - 'touzi/data/capital.py'
+      - 'touzi/signals/liquidity.py'
+      - 'touzi/data/domestic_liquidity.py'
       - '.github/workflows/investment-context.yml'
       - 'scripts/build_investment.py'
       - 'scripts/publish_investment.py'
@@ -19,6 +23,10 @@ on:
       - 'config/settings.toml'
   pull_request:
     paths:
+      - 'touzi/signals/capital.py'
+      - 'touzi/data/capital.py'
+      - 'touzi/signals/liquidity.py'
+      - 'touzi/data/domestic_liquidity.py'
       - '.github/workflows/investment-context.yml'
       - 'scripts/build_investment.py'
       - 'scripts/publish_investment.py'
@@ -58,6 +66,10 @@ jobs:
         with:
           node-version: "24"
       - run: python -m unittest tests.test_investment tests.test_publish_investment tests.test_macro_context tests.test_macro_inputs tests.test_macro_display tests.test_weekly_macro
+      - name: Check capital and domestic liquidity
+        run: |
+          python -m unittest discover -s tests -p 'test_capital*.py'
+          python -m unittest discover -s tests -p 'test_*liquidity*.py'
   refresh:
     if: github.event_name != 'pull_request'
     needs: check

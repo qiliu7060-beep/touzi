@@ -164,10 +164,10 @@ def fetch_cn_gdp(cache: Cache, proxy: str | None, ttl_days: float = 7.0, metadat
 
 
 def fetch_cn_money_supply(cache: Cache, proxy: str | None, ttl_days: float = 7.0, metadata: dict | None = None) -> pd.DataFrame:
-    """M1 / M2 同比（%），来源：新浪。"""
+    """M1 / M2 同比（%），本地依赖实际来源为东方财富。"""
     import akshare as ak
 
-    raw = cached_fetch(cache, "cn_money_sina", lambda: ak.macro_china_money_supply(), ttl_days=ttl_days, metadata=metadata)
+    raw = cached_fetch(cache, "cn_money_eastmoney_v1", lambda: ak.macro_china_money_supply(), ttl_days=ttl_days, metadata=metadata)
     out = pd.DataFrame(
         {
             "m2_yoy": _indexed(raw, "货币和准货币(M2)-同比增长", strict=metadata is not None),
@@ -211,6 +211,7 @@ def build_cn_macro_panel(
     bond_ttl_days: float = 1.0,
     metadata: dict | None = None,
     current: bool = False,
+    include_money: bool = False,
 ) -> dict[str, Any]:
     """一次性取齐中国宏观数据，并按公布滞后包装成「可见时点」序列。
 
@@ -227,7 +228,8 @@ def build_cn_macro_panel(
     ppi = fetch_cn_ppi(cache, proxy, ttl_days=ttl_days, **kwargs("ppi"))
     gdp = fetch_cn_gdp(cache, proxy, ttl_days=ttl_days, **kwargs("gdp"))
     # M1/M2并未参与当前五模块评分，不能成为独立生产的额外故障点。
-    money = pd.DataFrame() if current else fetch_cn_money_supply(cache, proxy, ttl_days=ttl_days)
+    money = (fetch_cn_money_supply(cache, proxy, ttl_days=ttl_days, **kwargs("money"))
+             if include_money else pd.DataFrame() if current else fetch_cn_money_supply(cache, proxy, ttl_days=ttl_days))
     bond = fetch_cn_bond_10y(cache, proxy, ttl_days=bond_ttl_days, **kwargs("cn_bond_10y"))
 
     raw = {"pmi": pmi, "cpi": cpi, "ppi": ppi, "gdp": gdp, "money": money, "bond_10y": bond}
