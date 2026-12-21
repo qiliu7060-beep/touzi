@@ -37,7 +37,7 @@ async function exercise(create,label){
  node('bad_market_adverse').value='false';node('unclear_adverse').value='false';node('no_progress').value='false';
  assert.equal(await view.savePlan(),true);
  const first=JSON.parse(memory.get('touzi.holding-plans.v1')).plans['600989'].plan;
- assert.equal(first.schema_version,2);assert.equal(first.automatic.target60,fixedTarget);assert.equal(first.automatic.origin,'review');
+ assert.equal(first.schema_version,3);assert.equal(first.automatic.target60,fixedTarget);assert.equal(first.automatic.origin,'review');
  assert.equal(first.checks.expectation_failed,null);assert.equal(first.checks.reason_changed,null);
  assert.match(node('automatic').textContent,/从复核日建立/);assert.match(node('automatic').textContent,/60个交易日主复核/);
  target.scenarios[1].price=16;

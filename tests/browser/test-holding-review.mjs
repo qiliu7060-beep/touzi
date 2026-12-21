@@ -67,3 +67,11 @@ console.log('Holding automatic review: frozen strict v2, 20/60 sessions, first60
  assert.equal(validateHoldingEvidence({...history,built_at:new Date(start+60000).toISOString(),quote_at:new Date(start+120000).toISOString()},code,start,calendar),false,'未来容差不可在built和quote间叠加');
  assert.equal(validateHoldingEvidence(history,code,Date.parse('2027-01-04T10:00:00+08:00'),calendar),false);
 }
+
+// 当日宏观与昨日完整收盘可联合建议；未来宏观不可借此通过。
+{
+ const x=fixture(60),today=days[61];x.now=Date.parse(today+'T09:35:00+08:00');x.macro={known:true,score:40,as_of:today};
+ let r=evaluateHoldingReview(x);assert.match(r.suggestions.join('；'),new RegExp('宏观证据 '+today));
+ x.macro.as_of=days[62];r=evaluateHoldingReview(x);assert.ok(r.missing.some(v=>v.includes('宏观证据待核验')));
+ x.macro.as_of=days[50];r=evaluateHoldingReview(x);assert.ok(r.missing.some(v=>v.includes('宏观证据待核验')));
+}

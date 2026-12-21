@@ -12,6 +12,18 @@ function HRvaluation(x,now) {
     && (x.as_of===null || x.as_of<=new Date(now+28800000).toISOString().slice(0,10))
     && typeof x.source==='string' && x.source.length<=500 && typeof x.detail==='string' && x.detail.length<=2000;
 }
+export function validHoldingValuationBaseline(x,now=Date.now()) {
+  return HRkeys(x,['code','as_of','recorded_at','origin','position_key','valuation']) && supportedPriceCode(x.code)
+    && HRday(x.as_of) && HRstamp(x.recorded_at,now) && x.origin==='review'
+    && typeof x.position_key==='string' && x.position_key.length>0 && x.position_key.length<=32768
+    && HRvaluation(x.valuation,Date.parse(x.recorded_at)) && x.valuation.known && x.valuation.as_of===x.as_of
+    && x.as_of<=new Date(Date.parse(x.recorded_at)+28800000).toISOString().slice(0,10);
+}
+export function freezeHoldingValuationBaseline({code,valuation,position_key,now=Date.now()}) {
+  if(!HRvaluation(valuation,now)||!valuation.known||now-Date.parse(valuation.as_of+'T00:00:00+08:00')>7*HR_DAY)return null;
+  const x={code,as_of:valuation.as_of,recorded_at:new Date(now).toISOString(),origin:'review',position_key,valuation:structuredClone(valuation)};
+  return validHoldingValuationBaseline(x,now)?x:null;
+}
 export function validHoldingBaseline(x,now=Date.now()) {
   return HRkeys(x,['code','method','snapshot_id','as_of','recorded_at','anchor_price','target20','target60','origin','position_key','valuation_at_start'])
     && supportedPriceCode(x.code) && x.method==='trend-60-log-20-60-v1' && /^[a-f0-9]{64}$/.test(x.snapshot_id)
@@ -59,7 +71,7 @@ export function validateHoldingEvidence(x,code,now,calendar) {
   const last=x.bars.at(-1);
   return last.day===x.as_of&&last.volume>0&&!!calendarQuoteFresh({price:last.close,quote_ts:x.quote_at},Date.parse(x.built_at),calendar);
 }
-export function evaluateHoldingReview({code,baseline,history,calendar,now=Date.now(),valuation,macro,attainment='any-close'}) {
+export function evaluateHoldingReview({code,baseline,history,calendar,now=Date.now(),valuation,valuation_baseline,macro,attainment='any-close'}) {
   const result={expectation:{known:false,hit:null,reason:'缺少固定预测基准',elapsed:null,achieved_on:null},reason:{known:false,hit:null,reason:'建立基准时低估值理由未核验'},trend:null,suggestions:[],missing:[]};
   const evidence=validateHoldingEvidence(history,code,now,calendar);
   if(evidence){
@@ -76,7 +88,7 @@ export function evaluateHoldingReview({code,baseline,history,calendar,now=Date.n
       const ma20=sample.slice(-20).reduce((s,x)=>s+x.qfq_close*factor,0)/20,ma60=sample.reduce((s,x)=>s+x.qfq_close*factor,0)/60;
       result.trend={as_of:history.as_of,close,ma20,ma60,slope_daily:slope,weak:close<ma20&&ma20<ma60&&slope<=0};
       result.suggestions.push('走势证据 '+history.as_of+'：收盘 '+close.toFixed(2)+'，MA20 '+ma20.toFixed(2)+'，MA60 '+ma60.toFixed(2)+'，日趋势 '+(slope*100).toFixed(3)+'%（对数斜率）');
-      const macroValid=macro?.known===true&&Number.isFinite(macro.score)&&macro.score>=0&&macro.score<=100&&HRday(macro.as_of)&&macro.as_of<=history.as_of&&Date.parse(history.as_of)-Date.parse(macro.as_of)<=7*HR_DAY;
+      const macroValid=macro?.known===true&&Number.isFinite(macro.score)&&macro.score>=0&&macro.score<=100&&HRday(macro.as_of)&&macro.as_of<=new Date(now+28800000).toISOString().slice(0,10)&&Date.parse(new Date(now+28800000).toISOString().slice(0,10))-Date.parse(macro.as_of)<=7*HR_DAY;
       result.suggestions.push(macroValid&&macro.score<45&&result.trend.weak?'宏观低于45分且个股走势偏弱，建议优先复核风险和仓位；此项不直接触发退出'
         :macroValid&&macro.score<45?'宏观低于45分，但个股未形成弱势组合；信号有分歧，建议谨慎观察仓位，不因单一宏观分自动退出'
         :result.trend.weak?'个股收盘低于20日、60日均线且趋势偏弱，建议加强风险观察'+(macroValid?'；宏观未低于45分，信号有分歧':'')
@@ -85,10 +97,14 @@ export function evaluateHoldingReview({code,baseline,history,calendar,now=Date.n
       else result.missing.push('当前宏观证据待核验，不能形成宏观与走势联合建议');
     }else result.missing.push(sample.length<60?'个股走势不足60个有效收盘':'个股走势窗口存在缺失交易日日线，不能推断连续趋势');
   }else result.missing.push('个股收盘证据缺失、过期或未通过核验');
-  if(!validHoldingBaseline(baseline,now)||baseline.code!==code)return result;
-  const initial=baseline.valuation_at_start;
-  if(initial.known&&initial.low===true&&HRvaluation(valuation,now)&&valuation.known&&valuation.as_of>=baseline.as_of&&Date.parse(new Date(now+28800000).toISOString().slice(0,10))-Date.parse(valuation.as_of)<=7*HR_DAY)
+  const targetValid=validHoldingBaseline(baseline,now)&&baseline.code===code;
+  const independent=validHoldingValuationBaseline(valuation_baseline,now)&&valuation_baseline.code===code;
+  const initial=independent?valuation_baseline.valuation:valuation_baseline===undefined&&targetValid?baseline.valuation_at_start:null;
+  const initialDay=independent?valuation_baseline.as_of:targetValid?baseline.as_of:null;
+  if(initial?.known&&initial.low===false)result.reason={known:true,hit:false,reason:'本次建档时不符合低估值门槛；低估值理由变化规则不适用'};
+  else if(initial?.known&&initial.low===true&&HRvaluation(valuation,now)&&valuation.known&&valuation.as_of>=initialDay&&Date.parse(new Date(now+28800000).toISOString().slice(0,10))-Date.parse(valuation.as_of)<=7*HR_DAY)
     result.reason={known:true,hit:!valuation.low,reason:valuation.low?'PE/PB低估值门槛仍成立：'+valuation.detail:'原低估值理由已不满足：'+valuation.detail};
+  if(!targetValid)return result;
   if(!evidence){result.expectation.reason='收盘证据未核验，不能判定预期失败';return result;}
   const anchor=history.bars.find(x=>x.day===baseline.as_of);
   if(!anchor||Math.abs(anchor.close-baseline.anchor_price)>.011){result.expectation.reason='固定基准收盘缺失或普通价格发生修订，待核验';return result;}

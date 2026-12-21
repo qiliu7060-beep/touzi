@@ -14,7 +14,9 @@
 
 ## 3. Contracts
 
-固定腾讯fqkline源，普通及qfq各请求320条，严格分别读day/qfqday，不互相替代。源可附一条未完成当日日线；有限321输入必须先检查日期唯一升序/非未来及完整日线数值，剔形成日后最多320条，不能slice吞掉异常完整日线。双价格基准、交易日历、完整D、源报价代码/真实时间、D收盘与当前昨收映射仍严格核验。
+固定腾讯fqkline源，普通及qfq各请求320条，严格分别读day/qfqday，不互相替代。真实盘中及盘后均可能多返回一条，故输入有界最多321条；必须先检查所有日期唯一升序/非未来及所有已完成日线数值，剔形成日后最多保留最近320条。只允许在完整校验后去掉最旧的额外一条，不能先slice吞掉异常日线。322条以上拒绝。双价格基准、交易日历、完整D、源报价代码/真实时间、D收盘与当前昨收映射仍严格核验。
+
+两源起点可能仅差最旧一行（真实qfq321/raw320）。去形成日后先要求完整行长度差不超过1；应用最多320限制后，只能在较长方仅最旧一行不同且其余连续后缀日期完全相同时对齐该后缀。不能用任意日期交集吞窗口中间缺日，不能接受不同尾日或更大缺口。对齐前全量行仍必须通过数值/日期检查，对齐后零量状态仍逐日一致。
 
 同fetcher共享provider，同股inflight去重；最多2个代码同时取数、最多2项等待且最多等待1秒。普通/qfq共用10秒取数预算，瞬时失败最多额外一轮；Retry-After不得提前，超过本轮可等待范围则留待后续。失败至少从完成时退避15秒。缓存32股/60秒且重新核验完整收盘期；请求或排队跨收盘边界须拒绝，不把旧期结果标成新期。
 
@@ -39,14 +41,14 @@ Good：09:35核验的D收盘，09:38或09:40仍为同D；网络暂时失败时�
 
 Base：首次加载且来源不可用，没有last-good则明确未知；已有当前价格风险命中仍优先输出退出。
 
-Bad：321条全为已完成日线、缺qfq字段、除权基准不符或新D尚未发布，不能删行、替换字段或改时间凑成功。
+Bad：322条以上、额外最早行有坏OHLC/重复日期、缺qfq字段、除权基准不符或新D尚未发布，不能先删异常行、替换字段或改时间凑成功。
 
 ## 6. Tests Required
 
-`test-price-history-service`：两API共享请求、错误分类、一次重试、Retry-After长退避、负缓存、跨收盘拒绝、同D保留和新D失效。`test-holding-evidence`：真实321含形成行接受/完整321拒绝、日期与双基准严格性。`test-price-reference-worker`：真实workerd两route共用源。`test-holding-review`、`test-holding-review-browser`及`test-market-environment`：2/5分钟边界、pending/传输保留、语义错误失效、当前目标冻结限制。原holding-policy、D1/CAS、双运行时门禁及完整build必须通过。
+`test-price-history-service`：两API共享请求、错误分类、一次重试、Retry-After长退避、负缓存、跨收盘拒绝、同D保留和新D失效；321形成/盘后完整都先全部校验再取最近320，最早坏行不能被裁剪吞掉，322拒绝。`test-holding-evidence`：日期与双基准严格性。`test-price-reference-worker`：真实workerd两route共用源。`test-holding-review`、`test-holding-review-browser`及`test-market-environment`：2/5分钟边界、pending/传输保留、语义错误失效、当前目标冻结限制。原holding-policy、D1/CAS、双运行时门禁及完整build必须通过。
 
 ## 7. Wrong vs Correct
 
-Wrong：把所有quoteFresh放宽到五分钟；HTTP失败就重写built_at；看到321就直接取最后320；宏观或历史失败阻断已知价格止损。
+Wrong：把所有quoteFresh放宽到五分钟；HTTP失败就重写built_at；看到321就先裁最旧行再校验；宏观或历史失败阻断已知价格止损。
 
 Correct：保持当前报价门槛，完整收盘按D核验；原始时间与失败原因可见，限量校验并剔形成行，价格风险独立计算。

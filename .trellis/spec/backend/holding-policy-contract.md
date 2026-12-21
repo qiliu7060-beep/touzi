@@ -1,12 +1,16 @@
 # 七条止损与个人持仓操作合同
 
+schema3独立自动建档按[自动复核合同“独立自动建档B”](./holding-review-contract.md)：第4/6条只使用各自证据及匹配当前持仓/费用/股数的automatic_binding，不需要把自动建档写成manual reviewed_*。其余规则、人工复核、加仓和第1/7条价格风险仍沿用本合同。schema1/2兼容，不将旧unknown补成过去已知。
+
 ## 1. Scope / Trigger
 
-用户选择A：本人确认主观条件，系统计算价格、数量、仓位、费用及净盈亏。主表、概览和私人提醒共用纯引擎。公共财务评分继续独立；预测默认折叠，仅比较情景，不生成交易。无实际下单或持仓台账自动修改。旧 oneRow/holdingDecision 只保留离线兼容和旧回测合同，不得接回私人主动作。
+新增schema2自动预期/低估值复核见[自动卖出复核合同](./holding-review-contract.md)，其第4/6条取代本文件下述旧版人工条件；schema1保留兼容。宏观与走势为独立建议，不扩展自动退出阈值。
+
+用户选择A：本人确认主观条件，系统计算价格、数量、仓位、费用及净盈亏。2026-12-17批准自动主动作：已核验价格风险自动优先，人工条件未知时可派生有明确覆盖限制的持有观察。主表、概览和私人提醒共用纯引擎。公共财务评分继续独立；预测默认折叠，仅比较情景，不生成交易。无实际下单或持仓台账自动修改。旧 oneRow/holdingDecision 只保留离线兼容和旧回测合同，不得接回私人主动作。
 
 ## 2. Signatures
 
-`evaluateHoldingPolicy({code,lots,plan,account,quote,quote_fresh,now,calendar,fees:{buy,sell,key}})`；`holdingPositionKey(lots)`按规范化code/date/price/shares排序，忽略行ID；`holdingFeeKey(raw)`包含四项实际费率。
+`evaluateHoldingPolicy({code,lots,plan,plan_read_state,account,quote,quote_fresh,now,calendar,fees:{buy,sell,key}})`；`holdingPositionKey(lots)`按规范化code/date/price/shares排序，忽略行ID；`holdingFeeKey(raw)`包含四项实际费率。`plan_read_state`为loading/ready/error，纯函数缺省兼容ready，其他非法值不当ready；实际controller和无controller fallback必须显式传值。
 
 D1新增`holding_plan_accounts(owner_id PK,revision,settings_json)`及`holding_plans(owner_id,code composite PK,revision,plan_json)`，迁移`0002_young_cardiac.sql`。保留旧holdings及research_confirmations。沿用DB绑定，不改密钥、访问范围或认证。
 
@@ -26,11 +30,15 @@ GET/PUT `/api/holding-account`；GET `/api/holding-plans`读取全部或`?code=C
 6. 本人确认理由消失/变化/澄清：减半。
 7. 当前持仓净亏损`-N>0.10*C`：退出，等于10%不触发。
 
-退出>减仓>加仓>持有。4–6不叠加；每次确认固定减半股数，报价轮询不再减半、不写库。实际台账或费率变化使主观/加仓授权和第1条失效；第7条独立计算。已知风险优先于其他缺项，不能把unknown当安全。
+退出>减仓>历史风险待确认>完整条件加仓/持有>持有观察>待复核。4–6不叠加；每次确认固定减半股数，报价轮询不再减半、不写库。实际台账或费率变化使主观/加仓授权和第1条失效；第7条独立计算。已知风险优先于其他缺项，不能把unknown当安全。
+
+持有观察仅在私人资料成功读回、全部批次成本/股数及新鲜价有效、第7条已知未触发、无已知退出/减仓及失效历史人工true时生成，status=partial。第1条缺固定资金或已实现盈亏仍unknown，2–6未确认仍unknown，不称七条安全。无交易proposal为side=none、desired_shares/shares=0、remaining_shares=实际Q、post_cost=C、fee/cash_delta=0、net_pnl=null，未知NAV只影响仓位。只有七条完整核验且read-ready才可能进入原严格加仓分支。
+
+合法同股计划存在非空reviewed_at、review不再匹配且2–6中有true时，新增historical_risks [{id,reviewed_at}]，动作历史风险待确认；当前rules仍unknown，不复用旧reviewQ减半。历史第5条true是先前人工记录，不证明已经到期触发。提示须能从计划在重载后重建，不只存在内存提醒。该状态不生成交易计划、不新发交易toast。读中/读失败不可观察，但独立已知第7条退出仍优先。控制器loaded且非uncertain为ready，否则读取error/uncertain为error，其余loading；本地表单校验错误不得否定旧的已接受计划。
 
 加仓须七条已知未触发、有效复核、本人明确许可和预算及现金；不自动逢跌加仓。数量满足gross+buyFees<=min(budget,cash)。普通股100整数手；688最少200后1股增量。退出可卖全部余股；部分卖出须申报合法。T+1用买入日/日历估算，再受手填可卖余额限制；停牌、跌停和实际券商可卖量仍需核对。
 
-返回`action/status/rules/price/quote_at/position/stops/proposal/missing/warnings/review_matches/proposal_key`。proposal区分desired_shares与shares，含remaining_shares/amount/fee/cash_delta/cash_after/nav_after/weight_after/cost_allocated/net_pnl/post_cost/liquidation_pnl；未知为null。卖出净盈亏=金额-卖费-分摊含费成本，允许负值。持有/加仓无卖出净盈亏；加仓清仓情景另列。仓位分母为手填当前NAV扣本次费用，不是K。阈值在分钱网格求解，严格10%边界不能错误向上取整。非连续交易时段报价仅作计划参考，休市私人提醒不发新交易toast。
+返回`action/status/rules/price/quote_at/position/stops/proposal/missing/warnings/review_matches/proposal_key/historical_risks`。proposal区分desired_shares与shares，含remaining_shares/amount/fee/cash_delta/cash_after/nav_after/weight_after/cost_allocated/net_pnl/post_cost/liquidation_pnl；未知为null。卖出净盈亏=金额-卖费-分摊含费成本，允许负值。持有/加仓无卖出净盈亏；加仓清仓情景另列。仓位分母为手填当前NAV扣本次费用，不是K。阈值在分钱网格求解，严格10%边界不能错误向上取整。非连续交易时段报价仅作计划参考，休市私人提醒不发新交易toast。
 
 ## 4. Validation & Error Matrix
 
@@ -42,7 +50,7 @@ Good：确认预期落空、1000股，连续报价生成同一500股计划；实
 
 Base：七条均已知未触发，未许可加仓，显示持有；缺NAV只缺仓位，不伪造0%。
 
-Bad：缺成本批次不可剔除；主观未知不可持有；报价陈旧不可计算当前价格风险金额；明确第2/3条触发仍保留退出风险，但价格待核验。
+Bad：缺成本批次不可剔除；主观未知不可声称完整持有/加仓，可用且读回成功时仅条件性持有观察；报价陈旧不可计算当前价格风险金额；明确第2/3条触发仍保留退出风险，但价格待核验。
 
 ## 6. Tests Required
 
@@ -51,6 +59,8 @@ test-holding-policy：5%等于/10%严格超过、实际最低佣金相邻1分钱
 test-holding-policy-browser：模块/双应用输入节点保留、固定减半、账户切换与actor/CAS、未知写结果读回、本地损坏/配额无覆盖。
 
 test-holding-policy-integration：真实buildPayload/renderLive/reconcilePolicyAlerts，分批合并、旧低评分不触发私人退出、第7条独立、提醒去重、台账改变复核失效。
+
+自动主动作回归必须覆盖null plan/ready观察、loading/error阻断观察且R7命中仍退出、未知R1、旧true失效历史提示刷新重建、旧false失效仅观察不加仓、历史R5true不冒称当前hit，以及真实overview/KPI/主表/提醒口径一致；不只测试旧oneRow。
 
 test-holding-plan-worker：真实workerd+D1迁移保留原记录、owner/actor/CAS并发、原子100限制、64KiB多字节/非法查询/损坏存储。双发布门禁含新测试，Site另含真实D1测试；生产副本types、scopedlint及build必过。
 

@@ -15,9 +15,10 @@
   "test-unified-selection.mjs": "c0d3308e14dcaad559e2b9025ef67f18741d0d4c9eeecc45e11fa07070a892d1",
   "test-data-freshness.mjs": "7057ade29c7641a1550ed6962c8dafed1a646537d37a76b80b36cd052843208a",
   "test-data-freshness-integration.mjs": "73c9f4874f539dce82eec1bad693a5bb787b80f3f0afd41c494f0f492637c1d5",
-  "test-holding-review.mjs": "d89394ce5f7d1b6f28ecc2daff00b570e3c2d7e21890cdbf1a30fd37ffcd7f60",
-  "test-holding-review-browser.mjs": "c7aca15ca4fdca983c553b402d85eee393c5c47ec9bab46ad021bcb04a9d30df",
+  "test-holding-review.mjs": "e6ad0cb1a1dc599c50ffb92f766c2e50f9a32400e0b2ca8e55ca456933276e94",
+  "test-holding-review-browser.mjs": "6cd26e143fe047cd31e2b910c4df0082e0dc50be4e96df6e8379d01564045b35",
   "test-holding-review-context.mjs": "0719bc2a2a83567a5c06ad140bed8e0bca7767698e6099354a38e4890c90b117",
   "macro-liquidity-fixture.json": "5b65addf2b5ee0ef21a5baac152a2e2295c131fecca2dd8e3a5e0973cffd5f1c",
-  "capital-ranking-fixture.json": "b432f5987f299c0a983a00fed304110400e23868607436c4b1d266c0d4293c4c"
+  "capital-ranking-fixture.json": "b432f5987f299c0a983a00fed304110400e23868607436c4b1d266c0d4293c4c",
+  "test-holding-automatic-baseline.mjs": "42407770493e149abce497f674a35ca15860fd68adac175f4d5289cbea8b8547"
 }
