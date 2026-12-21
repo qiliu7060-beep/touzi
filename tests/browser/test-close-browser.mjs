@@ -5,7 +5,7 @@ import { webcrypto, createHash } from 'node:crypto';
 import { browserTestRuntimes } from './browser-test-runtime.mjs';
 // 完整Sites工作区与独立Python仓库共用同一份测试。
 const helper = new URL('../lib/close-browser.mjs', import.meta.url);
-const { sortCloseIndex } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
+const { sortCloseIndex, closeSelectionEvidenceHTML } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
 
 const mixed = [
   {code:'000004',action:'观望',total:99}, {code:'000003',action:'建仓',total:50},
@@ -88,6 +88,39 @@ const base = { schema_version: 1, kind: 'touzi-close-v1', status: 'ok', score_da
   plan: { sell_stop_loss: -.25, sell_take_profit: 1.5, reduce_ratio: .5 },
   fees: { commission_min: 5, commission_rate: .00025, stamp_duty_rate: .0005, transfer_fee_rate: .00001 }, errors: [] };
 
+const sourceFixture=JSON.parse(readFileSync(new URL('./capital-ranking-fixture.json',import.meta.url),'utf8')).capital_analysis;
+function verifySourceDates(render) {
+  const dated={...entry(index[0]),capital_analysis:structuredClone(sourceFixture),financial_analysis:{metrics:{debt_equity:{report_date:'2026-06-30'}},fetched_at:'2026-10-23T17:00:00+08:00',source_updated_at:null}};
+  const original=JSON.stringify(dated), view=new Element('section');view.innerHTML=render(dated,base);
+  assert.equal(view.querySelectorAll('[data-capital-source]').length,3);
+  const price=view.querySelector('[data-capital-source="prices"]'), households=view.querySelector('[data-capital-source="households"]');
+  assert.match(price.textContent,/交易日收盘/);assert.match(price.textContent,/2026-10-23/);
+  const householdCells=households.querySelectorAll('td');
+  assert.match(householdCells[0].textContent,/定期报告或临时披露/);
+  assert.match(householdCells[1].textContent,/2026-09-30/);assert.doesNotMatch(householdCells[1].textContent,/2026-10-23/,'取数日不能代替报告期');
+  assert.match(householdCells[2].textContent,/2026-10-21/);assert.match(householdCells[3].textContent,/2026-10-23T18:00:00/);
+  assert.match(view.querySelector('[data-selection-dates]').textContent,/批次生成 2026-10-23T17:23:00/);
+  assert.match(view.querySelector('[data-selection-dates]').textContent,/报告期 2026-06-30/);
+  assert.match(view.querySelector('[data-selection-dates]').textContent,/正式披露日 来源未提供/);
+  assert.equal(JSON.stringify(dated),original,'日期展示不改写快照或资金分数');
+  dated.capital_analysis.evidence.households.fetch_status='cache';
+  dated.capital_analysis.evidence.households.fetched_at='2026-10-23T19:00:00+08:00';
+  view.innerHTML=render(dated,base);
+  assert.match(view.querySelector('[data-capital-source="households"]').textContent,/复用缓存（本次未重新取源）/);
+  assert.match(view.textContent,new RegExp(sourceFixture.score.toFixed(2)),'同观测资料再次获取仍展示发布原分');
+  dated.capital_analysis.status='partial';dated.capital_analysis.score=null;
+  dated.capital_analysis.evidence.households={fetch_status:'failed',fetched_at:null,rows:[]};
+  view.innerHTML=render(dated,base);
+  assert.match(view.textContent,/独立资金评估：待评估/);
+  assert.match(view.querySelector('[data-capital-source="households"]').textContent,/来源未提供.*来源获取失败/);
+  dated.capital_analysis.evidence.households={fetch_status:'cache',fetched_at:'<img src=x onerror=alert(1)>',rows:[{report_date:'<svg onload=alert(1)>',disclosed_at:null}]};
+  dated.financial_analysis.fetched_at='<img src=x onerror=alert(2)>';
+  view.innerHTML=render(dated,base);
+  assert.equal(view.querySelector('img'),null);assert.equal(view.querySelector('svg'),null);
+  assert.match(view.querySelector('[data-capital-source="households"]').textContent,/<svg onload/);
+}
+verifySourceDates(closeSelectionEvidenceHTML);
+
 function harness(file) {
   let now = start, offline = false, corrupt = false, localMissing = false;
   const requests = [], writes = [];
@@ -144,6 +177,7 @@ function harness(file) {
 
 for (const target of browserTestRuntimes(import.meta.url)) {
   const h = harness(target.file, target.cloud), controller = h.api.closeState;
+  verifySourceDates(h.api.closeSelectionEvidenceHTML);
   assert.equal(await h.api.loadCloseScores(true), true);
   assert.equal(controller.state.lastSuccess,start,'真实校验成功后才记录检查成功时间');
   assert.equal(controller.state.index.length, 1001, '全池索引不受600动态模型或40跟踪行限制');
@@ -183,6 +217,7 @@ for (const target of browserTestRuntimes(import.meta.url)) {
   assert.equal(h.doc.querySelectorAll('#__close-selection').length, 1);
   assert.equal(h.doc.getElementById('__close-rows').querySelectorAll('tr[data-pick]').length, 100);
   const firstRow = h.doc.getElementById('__close-rows').querySelector('tr[data-pick]');
+  assert.match(firstRow.querySelector('[data-selection-dates]').textContent,/收盘评分日 2026-10-23/,'实际生成选股DOM显示原评分批次');
   const firstBox = firstRow.querySelector('input[type=checkbox]'), firstPrice = firstRow.querySelector('input.ip');
   assert.equal(firstPrice.value, '10.000', '未编辑的旧HTML默认值不能覆盖新收盘价');
   firstBox.checked = true; firstPrice.value = '9.99'; firstRow.querySelector('input.is').value = '300'; firstRow.dispatch('input');

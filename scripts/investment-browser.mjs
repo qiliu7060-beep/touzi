@@ -102,6 +102,7 @@ const MACRO_CONTEXT_INPUT_LABELS = {
   cn_policy_rate: ['央行主要政策利率', '公开市场操作数据'], cn_reserve_ratio: ['人民币全面准备金率', '东方财富准备金数据'],
   dollar: ['美元指数', 'Yahoo市场数据'], balance_sheet: ['美联储总资产', 'FRED经济数据'],
 };
+const MACRO_CONTEXT_FREQUENCIES = { monthly: '月度', quarterly: '季度', weekly: '周度', daily: '各源市场交易日', event: '事件更新' };
 const MACRO_CONTEXT_INPUTS = {
   pmi_manufacturing: ['pmi', 'sina:cn_pmi_sina', 'monthly'],
   pmi_non_manufacturing: ['pmi', 'sina:cn_pmi_sina', 'monthly'],
@@ -332,7 +333,7 @@ export function createMacroEnvironment(doc, options) {
         for (const paragraph of card?.querySelectorAll('p') || []) {
           if (paragraph.hasAttribute('data-macro-freshness-copy') || !paragraph.textContent.includes('宏观')) continue;
           const hadLink = !!paragraph.querySelector('a');
-          paragraph.textContent = '页面可见时每五分钟检查统一宏观源，总分、仓位与分项使用同一版本。PMI、CPI、PPI、GDP按各自公布周期变化；新数据发布后可重新评分，观测期、实际抓取与计算时间分别显示。历史报告保留原日期。';
+          paragraph.textContent = '页面可见时每五分钟读取统一宏观已发布批次，总分、仓位与分项使用同一版本。PMI、CPI、PPI、M1、M2为月度，GDP为季度；新数据发布后可重新评分。观测期、来源成功获取、计算与本页读取时间分别显示；本页读取成功不代表后台重新检查了全部来源。历史报告保留原日期。';
           paragraph.setAttribute('data-macro-freshness-copy', 'true');
           if (hadLink) { const link = macroContextElement(doc, 'a', '', '查看数据新鲜度'); link.setAttribute('href', 'data.html'); paragraph.appendChild(link); }
         }
@@ -366,9 +367,9 @@ export function createMacroEnvironment(doc, options) {
           grid.appendChild(card); rules.set(key, { card, score, weight, status, explain });
         }
         const sourceBox = macroContextElement(doc, 'details', ''); sourceBox.setAttribute('data-macro-sources', 'true');
-        sourceBox.appendChild(macroContextElement(doc, 'summary', '', '逐项输入：观测期、获取时间与披露时间'));
+        sourceBox.appendChild(macroContextElement(doc, 'summary', '', '逐项更新频率与日期：观测期、获取与披露'));
         detailSources = macroContextElement(doc, 'div', 'small'); sourceBox.appendChild(detailSources); detail.appendChild(sourceBox);
-        detail.appendChild(macroContextElement(doc, 'p', 'small muted', '源已检查表示本次取得来源实际数据，不保证来源已包含全部官方最新发布。未知披露时间保留未知。下方历史检验、政策与下载保留各自原始日期。'));
+        detail.appendChild(macroContextElement(doc, 'p', 'small muted', '源已检查以逐项成功获取时间为准，不保证来源已包含全部官方最新发布。月度、季度或事件数据可能沿用原观测期；获取时间变新不代表新增观测。分数按所示批次展示，未知披露时间标为来源未提供。下方历史检验、政策与下载保留各自原始日期。'));
         root.appendChild(detail);
       }
     }
@@ -383,7 +384,7 @@ export function createMacroEnvironment(doc, options) {
     const value = state.value, macro = value?.macro, history = !!(state.error || checked && !checked.fresh);
     state.status = !value ? state.error ? 'unavailable' : 'waiting' : history ? 'historical' : 'ok';
     const statusText = !value ? state.error || '宏观环境待核验，等待新版本'
-      : (history ? '历史参考，暂停当前自动建议' : '源已检查') + ' · 宏观计算（北京时间） ' + formatInvestmentTime(macro.computed_at)
+      : (history ? '历史参考，暂停当前自动建议' : '源已检查（以逐项获取时间为准）') + ' · 宏观计算（北京时间） ' + formatInvestmentTime(macro.computed_at)
         + (state.error ? ' · ' + state.error : '') + (value?.formula_version === 'touzi-macro-v1' ? ' · 历史公式：未包含国内资金及M1/M2计分' : '');
     for (const item of overview) {
       if (item.key === 'computed_at' && item.label) item.label.textContent = '宏观计算时间（北京时间）';
@@ -413,9 +414,10 @@ export function createMacroEnvironment(doc, options) {
         if (!node) { node = macroContextElement(doc, 'p', 'small muted'); node.setAttribute('data-macro-input', id); detailSources.appendChild(node); inputs.set(id, node); }
         node.hidden = false;
         const label = MACRO_CONTEXT_INPUT_LABELS[id]; node.setAttribute('data-macro-source', input.source);
-        node.textContent = label[0] + ' · 来源 ' + label[1] + ' · 观测期 ' + input.observation_date + ' · 值 ' + input.value
-          + ' · 实际获取 ' + input.fetched_at + ' · 官方披露 ' + (input.release_at || '未知')
-          + ' · 来源更新时间 ' + (input.source_updated_at || '未知')
+        const frequency = id === 'cn_policy_rate' ? '日度操作公告，利率调整按事件' : MACRO_CONTEXT_FREQUENCIES[input.frequency] || '来源未提供';
+        node.textContent = label[0] + ' · 来源 ' + label[1] + ' · 更新频率 ' + frequency + ' · 观测期 ' + input.observation_date + ' · 值 ' + input.value
+          + ' · 实际获取（来源成功响应） ' + input.fetched_at + ' · 官方披露 ' + (input.release_at || '未知（来源未提供）')
+          + ' · 来源更新时间 ' + (input.source_updated_at || '未知（来源未提供）')
           + (id === 'policy_rate' ? ' · ^IRX为市场利率代理，并非官方联邦基金利率' : '');
       }
     }

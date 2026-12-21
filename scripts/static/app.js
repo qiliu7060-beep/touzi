@@ -407,11 +407,37 @@ function closeCapitalEvidenceHTML(entry) {
   const a = entry?.capital_analysis;
   if (!a) return '<p>资金待评估：此历史评分未提供资金能力。</p>';
   const labels = {volume_direction:'20日量价方向',volume_activity:'相对量能与拥挤',households:'股东户数',holder_change:'可比流通股东变化',holder_continuity:'连续持有'};
+  const sources = [['prices','成交量与量价','交易日收盘'],['households','股东户数','定期报告或临时披露'],['holders','十大流通股东','定期报告或临时披露']];
+  const sourceRows = sources.map(([key,label,frequency]) => {
+    const source = a.evidence?.[key] || {}, rows = Array.isArray(source.rows) ? source.rows : [];
+    const reports = key === 'prices' ? rows.slice(-1) : rows.slice(0,3);
+    const periods = reports.map(row => key === 'prices' ? row.date : row.report_date).filter(Boolean);
+    const disclosures = reports.map(row => row.disclosed_at || '来源未提供');
+    const status = {network:'网络获取成功',cache:'复用缓存（本次未重新取源）',failed:'来源获取失败'}[source.fetch_status] || '来源状态未提供';
+    return '<tr data-capital-source="'+key+'"><th scope="row">'+label+'</th><td>'+frequency+'</td><td>'+closeEscape(periods.join('、') || '来源未提供')
+      +'</td><td>'+closeEscape(key === 'prices' ? '不适用（市场日线）' : disclosures.join('、') || '来源未提供')
+      +'</td><td>'+closeEscape(source.fetched_at || '来源未提供')+'</td><td>'+closeEscape(status)+'</td></tr>';
+  }).join('');
   return '<p>独立资金评估：' + (a.status === 'ok' ? closeEscape(a.score.toFixed(2)) + ' / 100' : '待评估（资料不完整）')
     + ' · 截至 ' + closeEscape(a.as_of) + '；不改变基本面总分或建仓底线。</p><ul>'
     + Object.entries(labels).map(([key,label]) => { const p=a.parts?.[key]; return '<li>'+label+'：'+(p?.status === 'ok' ? closeEscape(p.score.toFixed(2)) : '待核验')+' · '+closeEscape(p?.note || '')+'</li>'; }).join('')
     + '</ul><p>'+closeEscape((a.missing || []).join('；'))+'</p><p>股东数据按最近已披露报告期，不代表当天增持；退出前十不等于清仓。</p>'
+    + '<div style="overflow-x:auto"><table data-capital-source-dates><caption>资金数据更新频率与日期</caption><thead><tr><th>数据</th><th>来源发布频率</th><th>观测日 / 报告期</th><th>正式披露日</th><th>实际成功获取时间</th><th>取源状态</th></tr></thead><tbody>'+sourceRows+'</tbody></table></div>'
+    + '<p class="small muted">报告期、披露日与获取时间分别保留；缓存复用期限不代表发布频率。获取时间变新不代表出现新报告；缺资料不按零分补齐。资金单项计算时间未独立提供；收盘批次生成时间另列，不能替代单项计算时间。</p>'
     + '<details><summary>资金来源与报告期证据</summary><pre>'+closeEscape(JSON.stringify(a.evidence,null,2))+'</pre></details>';
+}
+
+// 仅投影已发布日期；报价时间不是抓取时间，源更新时间不是正式披露日。
+function closeSelectionDatesHTML(entry, snapshot) {
+  const financial = entry.financial_analysis || {}, metrics = financial.metrics || {};
+  const reports = [...new Set(Object.values(metrics).map(item => item?.report_date).filter(Boolean))];
+  const unknown = '来源未提供';
+  return '<div data-selection-dates><p>收盘评分日 '+closeEscape(snapshot?.score_date || unknown)+'；批次生成 '+closeEscape(snapshot?.built_at || unknown)
+    +'。各指标独立计算时间未提供；本页读取时间另列，不代表重新评分。</p><ul>'
+    + '<li>价格 / PE / PB：按交易日行情更新；本次报价时间 '+closeEscape(entry.quote_ts || unknown)+'；估值历史独立获取时间 '+unknown+'。</li>'
+    + '<li>财务：按定期报告及更正披露；报告期 '+closeEscape(reports.join('、') || unknown)+'；实际获取 '+closeEscape(financial.fetched_at || unknown)
+    +'；来源更新时间 '+closeEscape(financial.source_updated_at || unknown)+'；正式披露日 '+unknown+'。独立财务指标的报告期与取数时间见其来源明细。</li>'
+    + '<li>分红：按事件更新；产业政策：按配置维护与事件更新。当前批次未提供这两类的独立获取及正式披露日期。</li></ul></div>';
 }
 
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
@@ -759,7 +785,7 @@ function closeSelectionEvidenceHTML(entry, snapshot) {
     + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
   const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
   return '<p title="' + closeEscape(snapshot?.macro_basis?.snapshot_id || '') + '">' + closeEscape(closeMacroText(snapshot)) + '</p><p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
-    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeCapitalEvidenceHTML(entry)
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeSelectionDatesHTML(entry, snapshot) + closeCapitalEvidenceHTML(entry)
     + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；' + (snapshot?.macro_basis ? '采用上方冻结宏观批次' : '独立宏观来源版本未提供') + '）：</p><ul>'
     + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
     + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')
@@ -1067,6 +1093,7 @@ const MACRO_CONTEXT_INPUT_LABELS = {
   cn_policy_rate: ['央行主要政策利率', '公开市场操作数据'], cn_reserve_ratio: ['人民币全面准备金率', '东方财富准备金数据'],
   dollar: ['美元指数', 'Yahoo市场数据'], balance_sheet: ['美联储总资产', 'FRED经济数据'],
 };
+const MACRO_CONTEXT_FREQUENCIES = { monthly: '月度', quarterly: '季度', weekly: '周度', daily: '各源市场交易日', event: '事件更新' };
 const MACRO_CONTEXT_INPUTS = {
   pmi_manufacturing: ['pmi', 'sina:cn_pmi_sina', 'monthly'],
   pmi_non_manufacturing: ['pmi', 'sina:cn_pmi_sina', 'monthly'],
@@ -1297,7 +1324,7 @@ function createMacroEnvironment(doc, options) {
         for (const paragraph of card?.querySelectorAll('p') || []) {
           if (paragraph.hasAttribute('data-macro-freshness-copy') || !paragraph.textContent.includes('宏观')) continue;
           const hadLink = !!paragraph.querySelector('a');
-          paragraph.textContent = '页面可见时每五分钟检查统一宏观源，总分、仓位与分项使用同一版本。PMI、CPI、PPI、GDP按各自公布周期变化；新数据发布后可重新评分，观测期、实际抓取与计算时间分别显示。历史报告保留原日期。';
+          paragraph.textContent = '页面可见时每五分钟读取统一宏观已发布批次，总分、仓位与分项使用同一版本。PMI、CPI、PPI、M1、M2为月度，GDP为季度；新数据发布后可重新评分。观测期、来源成功获取、计算与本页读取时间分别显示；本页读取成功不代表后台重新检查了全部来源。历史报告保留原日期。';
           paragraph.setAttribute('data-macro-freshness-copy', 'true');
           if (hadLink) { const link = macroContextElement(doc, 'a', '', '查看数据新鲜度'); link.setAttribute('href', 'data.html'); paragraph.appendChild(link); }
         }
@@ -1331,9 +1358,9 @@ function createMacroEnvironment(doc, options) {
           grid.appendChild(card); rules.set(key, { card, score, weight, status, explain });
         }
         const sourceBox = macroContextElement(doc, 'details', ''); sourceBox.setAttribute('data-macro-sources', 'true');
-        sourceBox.appendChild(macroContextElement(doc, 'summary', '', '逐项输入：观测期、获取时间与披露时间'));
+        sourceBox.appendChild(macroContextElement(doc, 'summary', '', '逐项更新频率与日期：观测期、获取与披露'));
         detailSources = macroContextElement(doc, 'div', 'small'); sourceBox.appendChild(detailSources); detail.appendChild(sourceBox);
-        detail.appendChild(macroContextElement(doc, 'p', 'small muted', '源已检查表示本次取得来源实际数据，不保证来源已包含全部官方最新发布。未知披露时间保留未知。下方历史检验、政策与下载保留各自原始日期。'));
+        detail.appendChild(macroContextElement(doc, 'p', 'small muted', '源已检查以逐项成功获取时间为准，不保证来源已包含全部官方最新发布。月度、季度或事件数据可能沿用原观测期；获取时间变新不代表新增观测。分数按所示批次展示，未知披露时间标为来源未提供。下方历史检验、政策与下载保留各自原始日期。'));
         root.appendChild(detail);
       }
     }
@@ -1348,7 +1375,7 @@ function createMacroEnvironment(doc, options) {
     const value = state.value, macro = value?.macro, history = !!(state.error || checked && !checked.fresh);
     state.status = !value ? state.error ? 'unavailable' : 'waiting' : history ? 'historical' : 'ok';
     const statusText = !value ? state.error || '宏观环境待核验，等待新版本'
-      : (history ? '历史参考，暂停当前自动建议' : '源已检查') + ' · 宏观计算（北京时间） ' + formatInvestmentTime(macro.computed_at)
+      : (history ? '历史参考，暂停当前自动建议' : '源已检查（以逐项获取时间为准）') + ' · 宏观计算（北京时间） ' + formatInvestmentTime(macro.computed_at)
         + (state.error ? ' · ' + state.error : '') + (value?.formula_version === 'touzi-macro-v1' ? ' · 历史公式：未包含国内资金及M1/M2计分' : '');
     for (const item of overview) {
       if (item.key === 'computed_at' && item.label) item.label.textContent = '宏观计算时间（北京时间）';
@@ -1378,9 +1405,10 @@ function createMacroEnvironment(doc, options) {
         if (!node) { node = macroContextElement(doc, 'p', 'small muted'); node.setAttribute('data-macro-input', id); detailSources.appendChild(node); inputs.set(id, node); }
         node.hidden = false;
         const label = MACRO_CONTEXT_INPUT_LABELS[id]; node.setAttribute('data-macro-source', input.source);
-        node.textContent = label[0] + ' · 来源 ' + label[1] + ' · 观测期 ' + input.observation_date + ' · 值 ' + input.value
-          + ' · 实际获取 ' + input.fetched_at + ' · 官方披露 ' + (input.release_at || '未知')
-          + ' · 来源更新时间 ' + (input.source_updated_at || '未知')
+        const frequency = id === 'cn_policy_rate' ? '日度操作公告，利率调整按事件' : MACRO_CONTEXT_FREQUENCIES[input.frequency] || '来源未提供';
+        node.textContent = label[0] + ' · 来源 ' + label[1] + ' · 更新频率 ' + frequency + ' · 观测期 ' + input.observation_date + ' · 值 ' + input.value
+          + ' · 实际获取（来源成功响应） ' + input.fetched_at + ' · 官方披露 ' + (input.release_at || '未知（来源未提供）')
+          + ' · 来源更新时间 ' + (input.source_updated_at || '未知（来源未提供）')
           + (id === 'policy_rate' ? ' · ^IRX为市场利率代理，并非官方联邦基金利率' : '');
       }
     }
@@ -2593,7 +2621,14 @@ function buildFreshnessStatus({now,calendar,calendarCheck,close,macro,market,quo
     else if(expected===today&&date===previous){item.status=minute<start?'waiting':'pending';item.severity=minute<start?'info':'warning';
       item.message=minute<start?'等待当日更新；首轮计划北京时间'+start+'启动':'当日新批次尚未发布，仍显示'+date+'数据；页面自动检查。首轮计划'+start+'启动，完成以实际发布为准';}
     else {item.status='stale';item.message='数据过期 / 更新延迟；应有数据日 '+expected+'，当前仍为 '+date+'，自动检查恢复';}
-    if(id==='macro') item.message+='。月/季观测期与每日生成、检查时间分别保留';
+    if(id==='macro') {
+      item.message+='。月/季及事件观测期与取源、计算时间分别保留，逐项频率见宏观详情';
+      item.computed_at=value?.macro?.computed_at||null;
+      const fetched=Object.values(value?.macro?.inputs||{}).map(input=>freshnessStamp(input.fetched_at)).filter(stamp=>stamp!==null);
+      item.source_fetched_from=fetched.length?Math.min(...fetched):null;
+      item.source_fetched_to=fetched.length?Math.max(...fetched):null;
+    }
+    if(id==='close') item.message+='。正式评分按交易日收盘批次，股东及财务资料按披露周期更新';
     items.push(item);
   }
   const q=quotes||{}, total=Number.isSafeInteger(q.total)&&q.total>=0?q.total:null;
@@ -2621,7 +2656,7 @@ function createFreshnessPanel(doc) {
     const main=doc.querySelector('main');if(!main||!doc.createElement)return;
     if(!host){host=doc.getElementById('__data-freshness');if(!host){host=node(null,'section');host.id='__data-freshness';host.className='card';main.insertBefore(host,main.firstChild);}
       const heading=node(host,'h2','数据自动更新状态');heading.style.margin='0 0 6px';summary=node(host,'p');summary.style.margin='4px 0';summary.setAttribute('role','status');
-      const explanation=node(host,'p','以下时间均为北京时间。数据所属日期、数据生成时间与本页检查成功时间不同；启动时间不保证完成时间。页面自动检查，异常恢复后自动解除提示。');explanation.className='small';explanation.style.margin='4px 0';explanation.style.fontSize='14px';}
+      const explanation=node(host,'p','以下时间均为北京时间。观测 / 报告期、来源成功获取、评分计算、批次生成与本页读取时间不同。本页读取成功不代表后台今天重新检查了全部来源；缺少今日合格结果时保持待核验，不推断失败原因。页面保留最近有效分数及原日期；获取时间变新不代表新增观测，启动时间不保证完成时间。');explanation.className='small';explanation.style.margin='4px 0';explanation.style.fontSize='14px';}
     // 其他模块可能在前面挂载卡片，保持状态区在页面顶部。
     if(main.firstChild!==host)main.insertBefore(host,main.firstChild);
     host.setAttribute('data-freshness-severity',model.severity);host.style.border='2px solid '+colors[model.severity];
@@ -2630,7 +2665,8 @@ function createFreshnessPanel(doc) {
     for(const item of model.items){let row=rows.get(item.id);if(!row){const box=node(host,'div');box.setAttribute('data-freshness-item',item.id);box.style.padding='6px 0';box.style.fontSize='14px';box.style.borderTop='1px solid #d1d5db';row={box,title:node(box,'strong'),message:node(box,'span'),times:node(box,'p')};rows.set(item.id,row);}
       row.box.setAttribute('data-freshness-status',item.status);row.title.textContent=item.label;row.title.style.color=colors[item.severity];row.message.textContent=' · '+item.message;row.times.style.margin='2px 0 0';row.times.style.fontSize='14px';
       row.times.textContent=(item.id==='quotes'?'行情源时间 '+freshnessTime(item.source_from)+' ～ '+freshnessTime(item.source_to):'数据日 '+(item.data_date||'未提供')+'；最后生成时间 '+freshnessTime(item.built_at))
-        +'；本页最近检查成功 '+freshnessTime(item.last_success_at)+'；最近尝试 '+freshnessTime(item.last_attempt_at);row.times.className='small';
+        +(item.id==='macro'?'；宏观计算 '+freshnessTime(item.computed_at)+'；逐源成功获取范围 '+freshnessTime(item.source_fetched_from)+' ～ '+freshnessTime(item.source_fetched_to):'')
+        +'；本页最近读取成功 '+freshnessTime(item.last_success_at)+'；本页最近尝试 '+freshnessTime(item.last_attempt_at);row.times.className='small';
     }
   }
   return {render};

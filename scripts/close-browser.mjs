@@ -64,11 +64,37 @@ export function closeCapitalEvidenceHTML(entry) {
   const a = entry?.capital_analysis;
   if (!a) return '<p>资金待评估：此历史评分未提供资金能力。</p>';
   const labels = {volume_direction:'20日量价方向',volume_activity:'相对量能与拥挤',households:'股东户数',holder_change:'可比流通股东变化',holder_continuity:'连续持有'};
+  const sources = [['prices','成交量与量价','交易日收盘'],['households','股东户数','定期报告或临时披露'],['holders','十大流通股东','定期报告或临时披露']];
+  const sourceRows = sources.map(([key,label,frequency]) => {
+    const source = a.evidence?.[key] || {}, rows = Array.isArray(source.rows) ? source.rows : [];
+    const reports = key === 'prices' ? rows.slice(-1) : rows.slice(0,3);
+    const periods = reports.map(row => key === 'prices' ? row.date : row.report_date).filter(Boolean);
+    const disclosures = reports.map(row => row.disclosed_at || '来源未提供');
+    const status = {network:'网络获取成功',cache:'复用缓存（本次未重新取源）',failed:'来源获取失败'}[source.fetch_status] || '来源状态未提供';
+    return '<tr data-capital-source="'+key+'"><th scope="row">'+label+'</th><td>'+frequency+'</td><td>'+closeEscape(periods.join('、') || '来源未提供')
+      +'</td><td>'+closeEscape(key === 'prices' ? '不适用（市场日线）' : disclosures.join('、') || '来源未提供')
+      +'</td><td>'+closeEscape(source.fetched_at || '来源未提供')+'</td><td>'+closeEscape(status)+'</td></tr>';
+  }).join('');
   return '<p>独立资金评估：' + (a.status === 'ok' ? closeEscape(a.score.toFixed(2)) + ' / 100' : '待评估（资料不完整）')
     + ' · 截至 ' + closeEscape(a.as_of) + '；不改变基本面总分或建仓底线。</p><ul>'
     + Object.entries(labels).map(([key,label]) => { const p=a.parts?.[key]; return '<li>'+label+'：'+(p?.status === 'ok' ? closeEscape(p.score.toFixed(2)) : '待核验')+' · '+closeEscape(p?.note || '')+'</li>'; }).join('')
     + '</ul><p>'+closeEscape((a.missing || []).join('；'))+'</p><p>股东数据按最近已披露报告期，不代表当天增持；退出前十不等于清仓。</p>'
+    + '<div style="overflow-x:auto"><table data-capital-source-dates><caption>资金数据更新频率与日期</caption><thead><tr><th>数据</th><th>来源发布频率</th><th>观测日 / 报告期</th><th>正式披露日</th><th>实际成功获取时间</th><th>取源状态</th></tr></thead><tbody>'+sourceRows+'</tbody></table></div>'
+    + '<p class="small muted">报告期、披露日与获取时间分别保留；缓存复用期限不代表发布频率。获取时间变新不代表出现新报告；缺资料不按零分补齐。资金单项计算时间未独立提供；收盘批次生成时间另列，不能替代单项计算时间。</p>'
     + '<details><summary>资金来源与报告期证据</summary><pre>'+closeEscape(JSON.stringify(a.evidence,null,2))+'</pre></details>';
+}
+
+// 仅投影已发布日期；报价时间不是抓取时间，源更新时间不是正式披露日。
+function closeSelectionDatesHTML(entry, snapshot) {
+  const financial = entry.financial_analysis || {}, metrics = financial.metrics || {};
+  const reports = [...new Set(Object.values(metrics).map(item => item?.report_date).filter(Boolean))];
+  const unknown = '来源未提供';
+  return '<div data-selection-dates><p>收盘评分日 '+closeEscape(snapshot?.score_date || unknown)+'；批次生成 '+closeEscape(snapshot?.built_at || unknown)
+    +'。各指标独立计算时间未提供；本页读取时间另列，不代表重新评分。</p><ul>'
+    + '<li>价格 / PE / PB：按交易日行情更新；本次报价时间 '+closeEscape(entry.quote_ts || unknown)+'；估值历史独立获取时间 '+unknown+'。</li>'
+    + '<li>财务：按定期报告及更正披露；报告期 '+closeEscape(reports.join('、') || unknown)+'；实际获取 '+closeEscape(financial.fetched_at || unknown)
+    +'；来源更新时间 '+closeEscape(financial.source_updated_at || unknown)+'；正式披露日 '+unknown+'。独立财务指标的报告期与取数时间见其来源明细。</li>'
+    + '<li>分红：按事件更新；产业政策：按配置维护与事件更新。当前批次未提供这两类的独立获取及正式披露日期。</li></ul></div>';
 }
 
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
@@ -416,7 +442,7 @@ export function closeSelectionEvidenceHTML(entry, snapshot) {
     + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
   const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
   return '<p title="' + closeEscape(snapshot?.macro_basis?.snapshot_id || '') + '">' + closeEscape(closeMacroText(snapshot)) + '</p><p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
-    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeCapitalEvidenceHTML(entry)
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeSelectionDatesHTML(entry, snapshot) + closeCapitalEvidenceHTML(entry)
     + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；' + (snapshot?.macro_basis ? '采用上方冻结宏观批次' : '独立宏观来源版本未提供') + '）：</p><ul>'
     + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
     + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')

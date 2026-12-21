@@ -42,7 +42,14 @@ export function buildFreshnessStatus({now,calendar,calendarCheck,close,macro,mar
     else if(expected===today&&date===previous){item.status=minute<start?'waiting':'pending';item.severity=minute<start?'info':'warning';
       item.message=minute<start?'等待当日更新；首轮计划北京时间'+start+'启动':'当日新批次尚未发布，仍显示'+date+'数据；页面自动检查。首轮计划'+start+'启动，完成以实际发布为准';}
     else {item.status='stale';item.message='数据过期 / 更新延迟；应有数据日 '+expected+'，当前仍为 '+date+'，自动检查恢复';}
-    if(id==='macro') item.message+='。月/季观测期与每日生成、检查时间分别保留';
+    if(id==='macro') {
+      item.message+='。月/季及事件观测期与取源、计算时间分别保留，逐项频率见宏观详情';
+      item.computed_at=value?.macro?.computed_at||null;
+      const fetched=Object.values(value?.macro?.inputs||{}).map(input=>freshnessStamp(input.fetched_at)).filter(stamp=>stamp!==null);
+      item.source_fetched_from=fetched.length?Math.min(...fetched):null;
+      item.source_fetched_to=fetched.length?Math.max(...fetched):null;
+    }
+    if(id==='close') item.message+='。正式评分按交易日收盘批次，股东及财务资料按披露周期更新';
     items.push(item);
   }
   const q=quotes||{}, total=Number.isSafeInteger(q.total)&&q.total>=0?q.total:null;
@@ -70,7 +77,7 @@ export function createFreshnessPanel(doc) {
     const main=doc.querySelector('main');if(!main||!doc.createElement)return;
     if(!host){host=doc.getElementById('__data-freshness');if(!host){host=node(null,'section');host.id='__data-freshness';host.className='card';main.insertBefore(host,main.firstChild);}
       const heading=node(host,'h2','数据自动更新状态');heading.style.margin='0 0 6px';summary=node(host,'p');summary.style.margin='4px 0';summary.setAttribute('role','status');
-      const explanation=node(host,'p','以下时间均为北京时间。数据所属日期、数据生成时间与本页检查成功时间不同；启动时间不保证完成时间。页面自动检查，异常恢复后自动解除提示。');explanation.className='small';explanation.style.margin='4px 0';explanation.style.fontSize='14px';}
+      const explanation=node(host,'p','以下时间均为北京时间。观测 / 报告期、来源成功获取、评分计算、批次生成与本页读取时间不同。本页读取成功不代表后台今天重新检查了全部来源；缺少今日合格结果时保持待核验，不推断失败原因。页面保留最近有效分数及原日期；获取时间变新不代表新增观测，启动时间不保证完成时间。');explanation.className='small';explanation.style.margin='4px 0';explanation.style.fontSize='14px';}
     // 其他模块可能在前面挂载卡片，保持状态区在页面顶部。
     if(main.firstChild!==host)main.insertBefore(host,main.firstChild);
     host.setAttribute('data-freshness-severity',model.severity);host.style.border='2px solid '+colors[model.severity];
@@ -79,7 +86,8 @@ export function createFreshnessPanel(doc) {
     for(const item of model.items){let row=rows.get(item.id);if(!row){const box=node(host,'div');box.setAttribute('data-freshness-item',item.id);box.style.padding='6px 0';box.style.fontSize='14px';box.style.borderTop='1px solid #d1d5db';row={box,title:node(box,'strong'),message:node(box,'span'),times:node(box,'p')};rows.set(item.id,row);}
       row.box.setAttribute('data-freshness-status',item.status);row.title.textContent=item.label;row.title.style.color=colors[item.severity];row.message.textContent=' · '+item.message;row.times.style.margin='2px 0 0';row.times.style.fontSize='14px';
       row.times.textContent=(item.id==='quotes'?'行情源时间 '+freshnessTime(item.source_from)+' ～ '+freshnessTime(item.source_to):'数据日 '+(item.data_date||'未提供')+'；最后生成时间 '+freshnessTime(item.built_at))
-        +'；本页最近检查成功 '+freshnessTime(item.last_success_at)+'；最近尝试 '+freshnessTime(item.last_attempt_at);row.times.className='small';
+        +(item.id==='macro'?'；宏观计算 '+freshnessTime(item.computed_at)+'；逐源成功获取范围 '+freshnessTime(item.source_fetched_from)+' ～ '+freshnessTime(item.source_fetched_to):'')
+        +'；本页最近读取成功 '+freshnessTime(item.last_success_at)+'；本页最近尝试 '+freshnessTime(item.last_attempt_at);row.times.className='small';
     }
   }
   return {render};

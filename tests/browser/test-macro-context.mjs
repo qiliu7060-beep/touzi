@@ -152,9 +152,25 @@ async function exercise(create, label) {
     assert.equal(doc.querySelectorAll('[data-macro-rule]').length, 6);
     assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /观测期 2026-10-31/);
     assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /官方披露 未知/);
+    assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /更新频率 月度/);
+    assert.match(doc.querySelector('[data-macro-input="gdp"]').textContent, /更新频率 季度/);
+    assert.match(doc.querySelector('[data-macro-input="cn_bond_10y"]').textContent, /各源市场交易日/);
+    assert.match(doc.querySelector('[data-macro-input="cpi"]').textContent, /未知（来源未提供）/);
     const disclosure = doc.querySelector('[data-macro-sources]'); disclosure.open = true;
     await controller.refresh(); assert.equal(requests, 1, '五分钟节流');
     assert.equal(controller.state.lastSuccess,clock);
+    // 来源再次成功返回原观测值，真实取数/计算时间可以推进，不能伪装为新观测或归零。
+    clock += 30000; payload = structuredClone(fixture);
+    payload.built_at = payload.macro.computed_at = '2026-11-16T18:00:30+08:00';
+    for (const input of Object.values(payload.macro.inputs)) input.fetched_at = '2026-11-16T18:00:20+08:00';
+    payload.bond.fetched_at = payload.macro.inputs.cn_bond_10y.fetched_at; signed(payload);
+    await controller.refresh(true);
+    assert.equal(score.textContent, '55.55');
+    assert.equal(controller.state.value.macro.inputs.cpi.observation_date, fixture.macro.inputs.cpi.observation_date);
+    const cpiSource = doc.querySelector('[data-macro-input="cpi"]').textContent;
+    assert.match(cpiSource, /观测期 2026-10-31/); assert.match(cpiSource, /18:00:20/);
+    assert.doesNotMatch(cpiSource, /观测期 2026-11-16/);
+    const retainedSnapshot = controller.state.value.snapshot_id;
     const successBeforeFailure=controller.state.lastSuccess;clock+=1000;
     fail = true; await controller.refresh(true);
     assert.equal(controller.state.lastSuccess,successBeforeFailure,'失败不能变成最近检查成功');
@@ -164,8 +180,8 @@ async function exercise(create, label) {
     assert.match(doc.getElementById('__investment-result').textContent, /历史示例/);
     assert.equal(disclosure.open, true);
     fail = false; payload = signed({ ...structuredClone(fixture), built_at: '2026-11-16T17:59:00+08:00', macro: { ...structuredClone(fixture.macro), computed_at: '2026-11-16T17:59:00+08:00' } });
-    await controller.refresh(true); assert.equal(controller.state.status, 'historical'); assert.equal(controller.state.value.snapshot_id, fixture.snapshot_id);
-    payload = structuredClone(fixture); payload.macro.rules.cpi.explain = '<img src=x onerror=alert(1)>'; signed(payload);
+    await controller.refresh(true); assert.equal(controller.state.status, 'historical'); assert.equal(controller.state.value.snapshot_id, retainedSnapshot);
+    payload = structuredClone(controller.state.value); payload.macro.rules.cpi.explain = '<img src=x onerror=alert(1)>'; signed(payload);
     payload.built_at = '2026-11-16T18:01:00+08:00'; payload.macro.computed_at = payload.built_at; signed(payload); clock += 60000;
     await controller.refresh(true); assert.equal(controller.state.status, 'ok');
     assert.equal(controller.state.lastSuccess,clock,'合法新版本恢复后推进成功时间');
@@ -185,6 +201,10 @@ async function exercise(create, label) {
     const domestic=newDoc.querySelector('[data-macro-rule="domestic"]');
     assert.equal(domestic.hidden,false);assert.match(domestic.textContent,/M1增长动能/);assert.match(domestic.textContent,/M2增长动能/);assert.match(domestic.textContent,/20.0%/);
     assert.match(newDoc.querySelector('[data-macro-input="money_m1"]').textContent,/东方财富/);
+    assert.match(newDoc.querySelector('[data-macro-input="money_m1"]').textContent,/更新频率 月度/);
+    assert.match(newDoc.querySelector('[data-macro-input="money_m2"]').textContent,/更新频率 月度/);
+    assert.match(newDoc.querySelector('[data-macro-input="cn_policy_rate"]').textContent,/日度操作公告，利率调整按事件/);
+    assert.match(newDoc.querySelector('[data-macro-input="cn_reserve_ratio"]').textContent,/更新频率 事件更新/);
 
   }
 }
@@ -209,7 +229,8 @@ const homeDoc = page('/live/index.html');
 const oldHomeStats = homeDoc.querySelectorAll('main .card h3').find(node => node.textContent === '数据新鲜度').parentNode.querySelector('p');
 const homeController = api.createMacroEnvironment(homeDoc, { path: homeDoc.location.pathname, calendar, now: () => initial, fetch: async () => Response.json(fixture), crypto: webcrypto });
 const homeCopy = homeDoc.querySelector('[data-macro-freshness-copy]');
-assert.match(homeCopy.textContent, /每五分钟检查统一宏观源/);
+assert.match(homeCopy.textContent, /每五分钟读取统一宏观已发布批次/);
+assert.match(homeCopy.textContent, /本页读取成功不代表后台重新检查了全部来源/);
 assert.match(homeCopy.textContent, /新数据发布后可重新评分/);
 assert.doesNotMatch(homeCopy.textContent, /不可能实时|不要指望/);
 assert.equal(homeCopy.querySelector('a').getAttribute('href'), 'data.html');
