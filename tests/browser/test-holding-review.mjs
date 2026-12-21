@@ -53,3 +53,17 @@ const target={schema_version:2,kind:'touzi-price-target-v2',status:'ok',code,met
 assert.ok(freezeHoldingBaseline({code,target,valuation,position_key:key,now:startNow}));
 assert.equal(freezeHoldingBaseline({code,target:{...target,scenarios:[{...scenarios[0],price:40},scenarios[1]]},valuation,position_key:key,now:startNow}),null);
 console.log('Holding automatic review: frozen strict v2, 20/60 sessions, first60 close, split mapping, missing unknown, valuation, stable half and priority passed');
+
+// 历史按完整收盘期核验；实时报价仍不得借此延长两分钟门槛。
+{
+ const start=Date.parse('2026-12-16T09:35:00+08:00');
+ const history={schema_version:1,kind:'touzi-holding-evidence-v1',code,status:'ok',as_of:'2026-12-15',built_at:new Date(start).toISOString(),quote_at:new Date(start).toISOString(),source:'tencent',basis:'qfq-and-raw',bars:[{day:'2026-12-15',close:10,qfq_close:10,volume:100}],errors:[]};
+ for(const seconds of [0,119,121,240,300,3600])assert.equal(validateHoldingEvidence(history,code,start+seconds*1000,calendar),true,'同完整收盘期不受包内旧实时quote年龄影响');
+ assert.equal(validateHoldingEvidence(history,code,Date.parse('2026-12-16T15:00:00+08:00'),calendar),false,'新收盘时旧历史失效');
+ assert.equal(validateHoldingEvidence({...history,quote_at:'2026-12-16T09:30:00+08:00'},code,start,calendar),false,'获取时已过期报价不能靠历史复用变有效');
+ assert.equal(validateHoldingEvidence({...history,built_at:'2026-12-16T15:01:00+08:00'},code,Date.parse('2026-12-16T15:02:00+08:00'),calendar),false,'包在新收盘期生成却仍只有昨日历史不可用');
+ assert.equal(validateHoldingEvidence({...history,warnings:['upstream_http:503'],source_state:'retained'},code,start+300000,calendar),true);
+ assert.equal(validateHoldingEvidence({...history,warnings:[{}]},code,start,calendar),false);
+ assert.equal(validateHoldingEvidence({...history,built_at:new Date(start+60000).toISOString(),quote_at:new Date(start+120000).toISOString()},code,start,calendar),false,'未来容差不可在built和quote间叠加');
+ assert.equal(validateHoldingEvidence(history,code,Date.parse('2027-01-04T10:00:00+08:00'),calendar),false);
+}

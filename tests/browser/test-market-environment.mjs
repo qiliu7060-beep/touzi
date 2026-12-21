@@ -243,11 +243,11 @@ async function exercise(create, label) {
  assert.equal(view.state.priceCode,selectedBefore);
  const baseline=structuredClone(target);
  for(const change of [x=>x.scenarios[0].low=null,x=>x.scenarios[0].low=99,x=>x.model.volatility_daily=-1,x=>x.plan_available=false,x=>x.schema_version=1,x=>x.scenarios[1].horizon=20,x=>{x.scenarios[0].price=500;x.scenarios[0].low=490;x.scenarios[0].high=510;}]){
-  Object.assign(target,structuredClone(baseline));change(target);await view.selectPrice('600989');assert.equal(doc.getElementById('__price-value').textContent,'—');assert.equal(doc.getElementById('__price-confirm').disabled,true);
+  Object.assign(target,structuredClone(baseline));change(target);await view.selectPrice('600989');assert.match(doc.getElementById('__price-value').textContent,/历史情景/);assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.equal(view.priceReference('600989').fresh,false);
  }
  Object.assign(target,baseline);await view.selectPrice('600989');
- clock=initial+60000;view.render();assert.equal(doc.getElementById('__price-value').textContent,'—','行情过期时不能继续确认旧价格');assert.equal(doc.getElementById('__price-exit-table').textContent,'');clock=initial;
- target.status='unavailable';target.errors=['历史不足60日'];target.target_price=null;await view.selectPrice('600989');assert.equal(doc.getElementById('__price-value').textContent,'—');assert.match(doc.getElementById('__price-reason').textContent,/历史不足/);
+ clock=initial+60000;view.render();assert.match(doc.getElementById('__price-value').textContent,/历史情景/,'行情过期时仅显示历史情景');assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.equal(doc.getElementById('__price-exit-table').textContent,'');clock=initial;
+ target.status='unavailable';target.errors=['历史不足60日'];target.target_price=null;await view.selectPrice('600989');assert.match(doc.getElementById('__price-value').textContent,/历史情景/);assert.match(doc.getElementById('__price-reason').textContent,/历史不足/);assert.equal(doc.getElementById('__price-confirm').disabled,true);assert.equal(view.priceReference('600989').fresh,false);assert.ok(view.priceReference('600989').value,'失败保留同股历史情景，不能再当可执行计划');
  owner=null;view.render();assert.equal(Object.keys(view.confirmations.state.items).length,0);
  const safeButton=doc.createElement('button');safeButton.setAttribute('data-reference-code','000538');doc.querySelector('main').appendChild(safeButton);
  doc.querySelector('main').dispatch('click',{target:safeButton});assert.equal(view.state.priceCode,'000538');

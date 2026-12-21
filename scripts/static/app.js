@@ -1774,8 +1774,8 @@ function createMarketResearch(doc, options) {
     if (priceHost) {
       const price = state.price, plan = exitPlan(), current = freshPrice();
       const money = value => Number.isFinite(value) ? '¥' + value.toFixed(2) : '—';
-      nodes.price.textContent = state.priceLoading ? '正在测算…' : current ? price.code + ' · 20日 ' + money(price.scenarios[0].price) + ' / 60日 ' + money(price.scenarios[1].price) : '—';
-      nodes.priceReason.textContent = state.priceError || (price ? '数据日 ' + (price.as_of || '未知') + '；拟合窗口 ' + (price.window_start || '未知') + ' 至 ' + (price.window_end || '未知') + '；' + price.errors.join('；') + (price.status === 'ok' ? !current ? '数据已过期，需重新测算' : '依据：最近60个有效收盘价的对数线性趋势，日趋势 ' + ((Math.exp(price.model.slope_daily) - 1) * 100).toFixed(3) + '%；日波动 ' + (price.model.volatility_daily * 100).toFixed(2) + '%；以收盘 ' + money(price.model.anchor_price) + ' 推算，当前源报价 ' + money(price.reference_price) : '') : '输入代码，或从持仓中选择股票');
+      nodes.price.textContent = state.priceLoading ? '正在测算…' : current ? price.code + ' · 20日 ' + money(price.scenarios[0].price) + ' / 60日 ' + money(price.scenarios[1].price) : price?.status==='ok' ? '历史情景（'+price.as_of+'，当前计划待核验）：20日 '+money(price.scenarios[0].price)+' / 60日 '+money(price.scenarios[1].price) : '—';
+      nodes.priceReason.textContent = (state.priceError?state.priceError+'；':'') + (price ? '数据日 ' + (price.as_of || '未知') + '；拟合窗口 ' + (price.window_start || '未知') + ' 至 ' + (price.window_end || '未知') + '；' + price.errors.join('；') + (price.status === 'ok' ? !current ? '数据已过期，需重新测算' : '依据：最近60个有效收盘价的对数线性趋势，日趋势 ' + ((Math.exp(price.model.slope_daily) - 1) * 100).toFixed(3) + '%；日波动 ' + (price.model.volatility_daily * 100).toFixed(2) + '%；以收盘 ' + money(price.model.anchor_price) + ' 推算，当前源报价 ' + money(price.reference_price) : '') : '输入代码，或从持仓中选择股票');
       nodes.priceTable.textContent = '';
       if (current) {
         const header = researchNode(doc, researchNode(doc, nodes.priceTable, 'thead'), 'tr');
@@ -1844,9 +1844,10 @@ function createMarketResearch(doc, options) {
       for (;;) {
         if (doc.hidden) return;
         const code = pending.shift(); if (!code) return;
-        holdingPrices.set(code,{value:null,error:'',loading:true,attempt_at:now()});
-        try { const value = await readPrice(code); holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()}); }
-        catch { holdingPrices.set(code,{value:null,error:'止盈参考来源暂不可用，请稍后重试',loading:false,attempt_at:now()}); }
+        const previous=holdingPrices.get(code)?.value||null;
+        holdingPrices.set(code,{value:previous,error:'',loading:true,attempt_at:now()});
+        try { const value = await readPrice(code); if(value.status!=='ok')throw Error(value.errors.join('；')||'来源暂不可用'); holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()}); }
+        catch { holdingPrices.set(code,{value:previous,error:'止盈参考来源暂不可用，保留原情景及日期作历史参考，当前可执行计划待核验',loading:false,attempt_at:now()}); }
         options.onPriceChange?.(code);
       }
     }
@@ -1857,14 +1858,16 @@ function createMarketResearch(doc, options) {
     if (priceHost) priceHost.open = true;
     const code = String(raw || '').trim();
     if (!/^(?:6\d{5}|[03]\d{5})$/.test(code)) { state.priceError = '请输入支持的沪深A股六位代码'; render(); return false; }
-    const current = ++requestId; state.priceCode = code; state.price = null; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();
+    const previous=state.priceCode===code?state.price:holdingPrices.get(code)?.value||null;
+    const current = ++requestId; state.priceCode = code; state.price = previous; state.priceError = ''; state.priceLoading = true; if (nodes.code) nodes.code.value = code; render();
     try {
       const value = await readPrice(code);
+      if(value.status!=='ok')throw Error(value.errors.join('；')||'来源暂不可用');
       if (current !== requestId) return false; state.price = value;
       holdingPrices.set(code,{value,error:'',loading:false,attempt_at:now()});options.onPriceChange?.(code);return true;
-    } catch { if (current === requestId) {
-      state.priceError = '参考价来源暂不可用，请稍后重试';
-      holdingPrices.set(code,{value:null,error:state.priceError,loading:false,attempt_at:now()});options.onPriceChange?.(code);
+    } catch (error) { if (current === requestId) {
+      state.priceError = '参考价来源暂不可用，保留原情景及日期作历史参考，当前可执行计划待核验：'+error.message;
+      holdingPrices.set(code,{value:previous,error:state.priceError,loading:false,attempt_at:now()});options.onPriceChange?.(code);
     } return false; }
     finally { if (current === requestId) { state.priceLoading = false; render(); } }
   }
@@ -1946,13 +1949,15 @@ function HRlatest(now,calendar) {
 function validateHoldingEvidence(x,code,now,calendar) {
   if(!validCalendar(calendar)||!x||x.schema_version!==1||x.kind!=='touzi-holding-evidence-v1'||x.status!=='ok'||x.code!==code
     ||x.basis!=='qfq-and-raw'||typeof x.source!=='string'||!x.source||x.as_of!==HRlatest(now,calendar)||!HRstamp(x.built_at,now)
-    ||now-Date.parse(x.built_at)>7*HR_DAY||!HRstamp(x.quote_at,now)||!Array.isArray(x.bars)||!x.bars.length||x.bars.length>400
-    ||!Array.isArray(x.errors)||x.errors.length)return false;
+    ||now-Date.parse(x.built_at)>20*HR_DAY||x.as_of!==HRlatest(Date.parse(x.built_at),calendar)||!HRstamp(x.quote_at,Date.parse(x.built_at))||!HRstamp(x.quote_at,now)||!Array.isArray(x.bars)||!x.bars.length||x.bars.length>400
+    ||!Array.isArray(x.errors)||x.errors.length
+    ||x.warnings!==undefined&&(!Array.isArray(x.warnings)||x.warnings.length>20||x.warnings.some(v=>typeof v!=='string'||v.length>1000))
+    ||x.source_state!==undefined&&!['fresh','retained'].includes(x.source_state))return false;
   let previous='';
   for(const bar of x.bars){if(!HRkeys(bar,['day','close','qfq_close','volume'])||!HRday(bar.day)||bar.day<=previous||bar.day>x.as_of||!HRopen(bar.day,calendar)
     ||![bar.close,bar.qfq_close].every(HRprice)||!Number.isFinite(bar.volume)||bar.volume<0)return false;previous=bar.day;}
   const last=x.bars.at(-1);
-  return last.day===x.as_of&&last.volume>0&&!!calendarQuoteFresh({price:last.close,quote_ts:x.quote_at},now,calendar);
+  return last.day===x.as_of&&last.volume>0&&!!calendarQuoteFresh({price:last.close,quote_ts:x.quote_at},Date.parse(x.built_at),calendar);
 }
 function evaluateHoldingReview({code,baseline,history,calendar,now=Date.now(),valuation,macro,attainment='any-close'}) {
   const result={expectation:{known:false,hit:null,reason:'缺少固定预测基准',elapsed:null,achieved_on:null},reason:{known:false,hit:null,reason:'建立基准时低估值理由未核验'},trend:null,suggestions:[],missing:[]};
@@ -2319,15 +2324,28 @@ function createHoldingPolicy(doc,options) {
       for(;;){
         if(version!==reset()||doc.hidden)return;
         const code=pending.shift();if(!code)return;
-        evidence.set(code,{value:null,error:'正在读取历史收盘证据',attempt_at:now()});
+        const prior=evidence.get(code)?.value;
+        const retained=()=>validateHoldingEvidence(prior,code,now(),options.calendar)?prior:null;
+        evidence.set(code,{value:retained(),error:'正在更新历史收盘证据',attempt_at:now()});
+        let invalidatePrevious=false;
         try{
           const base=options.cloud?'':'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site';
           const response=await options.fetch(base+'/api/holding-evidence?code='+code,{cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(12000)});
+          if(!response.ok){
+            invalidatePrevious=true;
+            if(response.status===503){
+              const failed=await hpBrowserRead(new Response(response.body,{status:200,headers:response.headers}),256*1024);
+              invalidatePrevious=failed?.failure?.kind!=='transport'||failed.failure.invalidate_previous!==false;
+              throw Error(Array.isArray(failed.errors)?failed.errors.join('；'):'历史来源暂不可用');
+            }
+            throw Error('历史接口请求失败（'+response.status+'）');
+          }
+          invalidatePrevious=true;
           const value=await hpBrowserRead(response,256*1024);
-          if(!validateHoldingEvidence(value,code,now(),options.calendar))throw Error('历史收盘日期、价格或来源未通过核验');
+          if(!validateHoldingEvidence(value,code,now(),options.calendar)){invalidatePrevious=true;throw Error('历史收盘日期、价格或来源未通过核验');}
           if(version!==reset())return;
-          evidence.set(code,{value,error:'',attempt_at:now()});
-        }catch(error){if(version!==reset())return;evidence.set(code,{value:null,error:'自动复核历史待核验：'+error.message,attempt_at:now()});}
+          evidence.set(code,{value,error:(value.warnings||[]).join('；'),attempt_at:now()});
+        }catch(error){if(version!==reset())return;const value=invalidatePrevious?null:retained();evidence.set(code,{value,error:(value?'历史来源刷新失败，继续使用仍有效的已核验收盘证据：':'自动复核历史待核验：')+error.message,attempt_at:now()});}
       }
     }
     try{await Promise.all([worker(),worker()]);if(version===reset()){render();notify();}return true;}
@@ -2359,7 +2377,9 @@ function createHoldingPolicy(doc,options) {
     const r=evaluate(state.code),p=r.proposal||{},fmt=x=>Number.isFinite(x)?'¥'+x.toFixed(2):'待补录',qty=x=>Number.isSafeInteger(x)?x+' 股':'待核验';
     nodes.action.textContent=state.code+' · '+r.action;
     const baseline=state.plans[state.code]?.plan?.automatic, auto=r.automatic_review,capital=reviewContext(state.code).capital;
-    nodes.automatic.textContent=automaticMode?(baseline?'固定参考：'+baseline.as_of+'（从复核日建立，非补填买入时预测）；20日 ¥'+baseline.target20.toFixed(2)+'，60日 ¥'+baseline.target60.toFixed(2)+'。':'尚无固定预测基准；取得可核验上行情景后保存计划建立参考。')+'20个交易日只提示进度，60个交易日主复核。'+(auto?[auto.expectation?.reason,auto.reason?.reason,...(auto.suggestions||[])].filter(Boolean).join('；'):'')+'；'+(evidence.get(state.code)?.error||'')+(capital?'；个股资金参考：'+(capital.detail||capital.status||'待核验')+'（不作为强制卖出条件）':''):'旧版人工复核计划';
+    const historical=evidence.get(state.code)?.value;
+    const historyPeriod=historical?'；收盘证据日 '+historical.as_of+'，实际获取 '+historical.built_at+(validateHoldingEvidence(historical,state.code,now(),options.calendar)?'（仍在有效收盘期）':'（已过期，仅作历史参考）'):'';
+    nodes.automatic.textContent=automaticMode?(baseline?'固定参考：'+baseline.as_of+'（从复核日建立，非补填买入时预测）；20日 ¥'+baseline.target20.toFixed(2)+'，60日 ¥'+baseline.target60.toFixed(2)+'。':'尚无固定预测基准；取得可核验上行情景后保存计划建立参考。')+'20个交易日只提示进度，60个交易日主复核。'+(auto?[auto.expectation?.reason,auto.reason?.reason,...(auto.suggestions||[])].filter(Boolean).join('；'):'')+'；'+(evidence.get(state.code)?.error||'')+historyPeriod+(capital?'；个股资金参考：'+(capital.detail||capital.status||'待核验')+'（不作为强制卖出条件）':''):'旧版人工复核计划';
     nodes.rules.textContent='';
     if(r.action==='持有观察')hpBrowserNode(doc,nodes.rules,'p','','条件性观察：价格止损已核验未触发；下列未确认项仍未覆盖，不能据此自动加仓。');
     for(const risk of r.historical_risks||[])hpBrowserNode(doc,nodes.rules,'p','','历史人工记录第'+risk.id+'条（'+risk.reviewed_at+'）；持仓或费率变化后待重新确认，不作为当前触发或重复减半依据。');
@@ -2547,7 +2567,6 @@ function createFreshnessPanel(doc) {
   }
   return {render};
 }
-
   // MARKET_CALENDAR_END
 
   // Node 里跑单元测试时没有 window / document，所以全部做存在性判断。

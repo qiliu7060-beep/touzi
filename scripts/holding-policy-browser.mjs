@@ -115,15 +115,28 @@ export function createHoldingPolicy(doc,options) {
       for(;;){
         if(version!==reset()||doc.hidden)return;
         const code=pending.shift();if(!code)return;
-        evidence.set(code,{value:null,error:'正在读取历史收盘证据',attempt_at:now()});
+        const prior=evidence.get(code)?.value;
+        const retained=()=>validateHoldingEvidence(prior,code,now(),options.calendar)?prior:null;
+        evidence.set(code,{value:retained(),error:'正在更新历史收盘证据',attempt_at:now()});
+        let invalidatePrevious=false;
         try{
           const base=options.cloud?'':'https://a-share-long-term-dashboard.hybrid-klluq-3476.chatgpt.site';
           const response=await options.fetch(base+'/api/holding-evidence?code='+code,{cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(12000)});
+          if(!response.ok){
+            invalidatePrevious=true;
+            if(response.status===503){
+              const failed=await hpBrowserRead(new Response(response.body,{status:200,headers:response.headers}),256*1024);
+              invalidatePrevious=failed?.failure?.kind!=='transport'||failed.failure.invalidate_previous!==false;
+              throw Error(Array.isArray(failed.errors)?failed.errors.join('；'):'历史来源暂不可用');
+            }
+            throw Error('历史接口请求失败（'+response.status+'）');
+          }
+          invalidatePrevious=true;
           const value=await hpBrowserRead(response,256*1024);
-          if(!validateHoldingEvidence(value,code,now(),options.calendar))throw Error('历史收盘日期、价格或来源未通过核验');
+          if(!validateHoldingEvidence(value,code,now(),options.calendar)){invalidatePrevious=true;throw Error('历史收盘日期、价格或来源未通过核验');}
           if(version!==reset())return;
-          evidence.set(code,{value,error:'',attempt_at:now()});
-        }catch(error){if(version!==reset())return;evidence.set(code,{value:null,error:'自动复核历史待核验：'+error.message,attempt_at:now()});}
+          evidence.set(code,{value,error:(value.warnings||[]).join('；'),attempt_at:now()});
+        }catch(error){if(version!==reset())return;const value=invalidatePrevious?null:retained();evidence.set(code,{value,error:(value?'历史来源刷新失败，继续使用仍有效的已核验收盘证据：':'自动复核历史待核验：')+error.message,attempt_at:now()});}
       }
     }
     try{await Promise.all([worker(),worker()]);if(version===reset()){render();notify();}return true;}
@@ -155,7 +168,9 @@ export function createHoldingPolicy(doc,options) {
     const r=evaluate(state.code),p=r.proposal||{},fmt=x=>Number.isFinite(x)?'¥'+x.toFixed(2):'待补录',qty=x=>Number.isSafeInteger(x)?x+' 股':'待核验';
     nodes.action.textContent=state.code+' · '+r.action;
     const baseline=state.plans[state.code]?.plan?.automatic, auto=r.automatic_review,capital=reviewContext(state.code).capital;
-    nodes.automatic.textContent=automaticMode?(baseline?'固定参考：'+baseline.as_of+'（从复核日建立，非补填买入时预测）；20日 ¥'+baseline.target20.toFixed(2)+'，60日 ¥'+baseline.target60.toFixed(2)+'。':'尚无固定预测基准；取得可核验上行情景后保存计划建立参考。')+'20个交易日只提示进度，60个交易日主复核。'+(auto?[auto.expectation?.reason,auto.reason?.reason,...(auto.suggestions||[])].filter(Boolean).join('；'):'')+'；'+(evidence.get(state.code)?.error||'')+(capital?'；个股资金参考：'+(capital.detail||capital.status||'待核验')+'（不作为强制卖出条件）':''):'旧版人工复核计划';
+    const historical=evidence.get(state.code)?.value;
+    const historyPeriod=historical?'；收盘证据日 '+historical.as_of+'，实际获取 '+historical.built_at+(validateHoldingEvidence(historical,state.code,now(),options.calendar)?'（仍在有效收盘期）':'（已过期，仅作历史参考）'):'';
+    nodes.automatic.textContent=automaticMode?(baseline?'固定参考：'+baseline.as_of+'（从复核日建立，非补填买入时预测）；20日 ¥'+baseline.target20.toFixed(2)+'，60日 ¥'+baseline.target60.toFixed(2)+'。':'尚无固定预测基准；取得可核验上行情景后保存计划建立参考。')+'20个交易日只提示进度，60个交易日主复核。'+(auto?[auto.expectation?.reason,auto.reason?.reason,...(auto.suggestions||[])].filter(Boolean).join('；'):'')+'；'+(evidence.get(state.code)?.error||'')+historyPeriod+(capital?'；个股资金参考：'+(capital.detail||capital.status||'待核验')+'（不作为强制卖出条件）':''):'旧版人工复核计划';
     nodes.rules.textContent='';
     if(r.action==='持有观察')hpBrowserNode(doc,nodes.rules,'p','','条件性观察：价格止损已核验未触发；下列未确认项仍未覆盖，不能据此自动加仓。');
     for(const risk of r.historical_risks||[])hpBrowserNode(doc,nodes.rules,'p','','历史人工记录第'+risk.id+'条（'+risk.reviewed_at+'）；持仓或费率变化后待重新确认，不作为当前触发或重复减半依据。');

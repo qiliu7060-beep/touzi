@@ -26,7 +26,7 @@ method=`trend-60-log-20-60-v1`，snapshot_id为64hex，origin仅`review`。没�
 
 同cycle既有非null基准不可替换、删除或降schema1抹去；普通备注及复核保存保留它。明确新cycle可重建。新保存将4/6人工checks置null，以自动结果为准。首次没有可用预测时保存null并显示基准缺失，不生成预测替代数据。
 
-证据响应：`{schema_version:1,kind:'touzi-holding-evidence-v1',code,status,as_of,built_at,quote_at,source,basis:'qfq-and-raw',bars:[{day,close,qfq_close,volume}],errors}`。固定腾讯fqkline普通及前复权各最多320条，两边日期和零量状态须相同，保留零量日，剔除尚未完成当日。source时间及代码、日历和最新收盘必须核验，当前报价与普通收盘基准不符拒绝。
+证据响应：`{schema_version:1,kind:'touzi-holding-evidence-v1',code,status,as_of,built_at,quote_at,source,basis:'qfq-and-raw',bars:[{day,close,qfq_close,volume}],errors}`。固定腾讯fqkline普通及前复权各请求320条，允许额外一条今日形成行，完成校验及排除形成行后最多320条历史；两边日期和零量状态须相同，保留零量日。source时间及代码、日历和最新收盘必须核验，当前报价与普通收盘基准不符拒绝。兼容新增warnings/source_state/failure；共享缓存、限量重试与同收盘期保留合同见[历史行情共享合同](./history-source-contract.md)。
 
 完整交易日按已核验市场日历计数，不用有效成交K线条数代替。目标比较将qfq_close按基准日qfq_close映射至冻结anchor_price，避免直接比较除权前后普通价格。基准普通收盘被修订、基准不在窗口、前60日缺bar或超出核验日历时预期未知。零量日计入期限但不能作为达标证据；第60日后上涨不补记。20日只进度；满60未达才产生第4条减半建议，已达后回落不判从未达。
 
@@ -43,8 +43,8 @@ method=`trend-60-log-20-60-v1`，snapshot_id为64hex，origin仅`review`。没�
 | 非法/重复/多余code查询 | 400 |
 | 取数失败、重定向、日期/代码/基准不符 | 503/unavailable，bars空并附原因 |
 | 来源响应过大 | 每次256KiB逐块限制，拒绝 |
-| 网络及缓存 | 每请求10秒信号、两只并发、32项60秒缓存；缓存仍复核收盘及报价时效 |
-| 浏览器刷新 | 仅持仓代码，两只并发、五分钟节流；账户切换清空并丢弃旧代际响应 |
+| 网络及缓存 | 两route共享同股一对历史，10秒取数总预算、至多一次重试、完整退避；32项60秒缓存，完整收盘证据按D核验，当前报价风险门槛不变 |
+| 浏览器刷新 | 仅持仓代码，两只并发、五分钟节流；pending及明确传输失败可保留同D合法证据和原时间，语义错误/新D失效；账户切换清空并丢弃旧代际响应 |
 | 计划同周期改基准/删除/降版 | 400；owner/actor/CAS状态仍沿用原合同 |
 | 历史滚出320条后无法重建原窗口 | 未知，不重新宣称预期失败；当前未持久化达标回执 |
 

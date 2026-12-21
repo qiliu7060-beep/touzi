@@ -49,13 +49,15 @@ function HRlatest(now,calendar) {
 export function validateHoldingEvidence(x,code,now,calendar) {
   if(!validCalendar(calendar)||!x||x.schema_version!==1||x.kind!=='touzi-holding-evidence-v1'||x.status!=='ok'||x.code!==code
     ||x.basis!=='qfq-and-raw'||typeof x.source!=='string'||!x.source||x.as_of!==HRlatest(now,calendar)||!HRstamp(x.built_at,now)
-    ||now-Date.parse(x.built_at)>7*HR_DAY||!HRstamp(x.quote_at,now)||!Array.isArray(x.bars)||!x.bars.length||x.bars.length>400
-    ||!Array.isArray(x.errors)||x.errors.length)return false;
+    ||now-Date.parse(x.built_at)>20*HR_DAY||x.as_of!==HRlatest(Date.parse(x.built_at),calendar)||!HRstamp(x.quote_at,Date.parse(x.built_at))||!HRstamp(x.quote_at,now)||!Array.isArray(x.bars)||!x.bars.length||x.bars.length>400
+    ||!Array.isArray(x.errors)||x.errors.length
+    ||x.warnings!==undefined&&(!Array.isArray(x.warnings)||x.warnings.length>20||x.warnings.some(v=>typeof v!=='string'||v.length>1000))
+    ||x.source_state!==undefined&&!['fresh','retained'].includes(x.source_state))return false;
   let previous='';
   for(const bar of x.bars){if(!HRkeys(bar,['day','close','qfq_close','volume'])||!HRday(bar.day)||bar.day<=previous||bar.day>x.as_of||!HRopen(bar.day,calendar)
     ||![bar.close,bar.qfq_close].every(HRprice)||!Number.isFinite(bar.volume)||bar.volume<0)return false;previous=bar.day;}
   const last=x.bars.at(-1);
-  return last.day===x.as_of&&last.volume>0&&!!calendarQuoteFresh({price:last.close,quote_ts:x.quote_at},now,calendar);
+  return last.day===x.as_of&&last.volume>0&&!!calendarQuoteFresh({price:last.close,quote_ts:x.quote_at},Date.parse(x.built_at),calendar);
 }
 export function evaluateHoldingReview({code,baseline,history,calendar,now=Date.now(),valuation,macro,attainment='any-close'}) {
   const result={expectation:{known:false,hit:null,reason:'缺少固定预测基准',elapsed:null,achieved_on:null},reason:{known:false,hit:null,reason:'建立基准时低估值理由未核验'},trend:null,suggestions:[],missing:[]};

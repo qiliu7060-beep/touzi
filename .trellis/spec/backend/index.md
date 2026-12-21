@@ -7,3 +7,5 @@
 - [Current macro basis for daily close](./close-current-macro-contract.md)
 
 - [Flexible market assessment and response](./market-assessment-contract.md)
+
+- [历史行情共享与收盘证据连续性](./history-source-contract.md)
