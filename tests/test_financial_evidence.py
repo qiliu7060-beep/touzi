@@ -1,6 +1,7 @@
 """缺项仅改变证据展示：分数/贡献/交易条件保持原样。"""
 import copy
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -57,7 +58,7 @@ class QualityEvidenceTests(unittest.TestCase):
         out = subprocess.check_output(['node', '--input-type=module', '-e', code, json.dumps(entries)], text=True)
         self.assertEqual(json.loads(out), [quality_evidence(e) for e in entries])
         root = Path(__file__).resolve().parents[1]
-        helper = (root/'scripts/pick-financial.mjs').read_text().replace('export ', '').strip()
+        helper = re.sub(r'^import [^\n]+;\n', '', (root/'scripts/pick-financial.mjs').read_text(), flags=re.M).replace('export ', '').strip()
         self.assertIn(helper, (root/'scripts/static/app.js').read_text())
 
 
