@@ -39,14 +39,14 @@ def _input(key, series, metadata):
             "availability_policy": "upstream-observed-live"}
 
 
-def build(now=None):
+def build(now=None, previous_continuity=None, legacy=None, state_output=None):
     fixed_now = now
     clock = lambda: fixed_now if fixed_now is not None else datetime.now(TZ)
     started = clock().astimezone(TZ)
     cfg = load_config()
     cache = Cache(cfg.resolve(cfg.general["cache_dir"]))
     # 仅独立当前宏观路径选择源已返回的实际值，历史与个股默认语义不变。
-    ctx = build_macro_context(cfg, cache=cache, as_of=started.date(), input_policy="upstream-observed-live")
+    ctx = build_macro_context(cfg, cache=cache, as_of=started.date(), input_policy="upstream-observed-live", previous_continuity=previous_continuity, legacy=legacy, continuity_now=fixed_now)
     macro = ctx.as_dict()
     if macro["unavailable"] or macro["position"] is None or macro["macro_score"] is None:
         raise ValueError("宏观必要模块缺失，不发布假成功")
@@ -84,8 +84,12 @@ def build(now=None):
                                         **({"detail": rule.detail} if key == "domestic" else {})} for key, rule in ctx.results.items()},
                         "inputs": inputs, "freshness": "source-checked"},
               "bond": bond, "errors": []}
+    if getattr(ctx, "score_basis", None) is not None:
+        result["score_basis"] = ctx.score_basis
     result["snapshot_id"] = snapshot_id(result)
     validate_context(result, computed)
+    if state_output is not None:
+        state_output.update(getattr(ctx, "continuity", {}) or {})
     return result
 
 
@@ -105,7 +109,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=".investment-output/investment-context.json")
     args = parser.parse_args()
-    write_contexts(build(), args.output)
+    from scripts.score_continuity_io import read_previous, macro_asset, encoded, MACRO
+    previous = read_previous("macro")
+    state = {}
+    context = build(previous_continuity=previous.get("state"), legacy=previous.get("legacy"), state_output=state)
+    write_contexts(context, args.output)
+    path = Path(args.output).parent / MACRO
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(encoded(macro_asset(state, context, previous)))
 
 
 if __name__ == "__main__":

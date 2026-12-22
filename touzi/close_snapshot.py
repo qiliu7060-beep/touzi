@@ -114,6 +114,10 @@ def public_entry(score, cfg, macro_score, quote_at, rank_pct=None):
         result[key] = getattr(parts.get(key), "score", None)
     if getattr(score, "capital_analysis", None) is not None:
         result["capital_analysis"] = score.capital_analysis
+    if getattr(score, "score_basis", None) is not None:
+        from .score_continuity import validate_continuity
+        validate_continuity(score.score_basis, with_results=False)
+        result["score_basis"] = score.score_basis
     return clean(result)
 
 

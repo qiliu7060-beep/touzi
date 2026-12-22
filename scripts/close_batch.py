@@ -26,6 +26,7 @@ from touzi.close_snapshot import (MAX_CODES, clean, close_target, export_snapsho
 from touzi.config import load_config
 from touzi.market_calendar import TZ, adjacent_day, trading_day
 from touzi.diagnostics import DiagnosticRecorder, emit_diagnostic, read_diagnostics
+from scripts.score_continuity_io import read_previous
 
 CLOSE_SCHEDULES = {
     "13 7 * * 1-5", "43 8 * * 1-5", "23 9 * * 1-5", "23 10 * * 1-5",
@@ -237,11 +238,12 @@ def restore_close_input(folder, day, now):
     return None
 
 
-def current_macro_context(day, now):
+def current_macro_context(day, now, parent_sha=None):
     """只复用完整验证的当前公开版本；缺当日版本应重试，不另算一套背景。"""
     from touzi.macro_context import validate_context
     from touzi.close_snapshot import canonical_macro_basis
-    request = urllib.request.Request(DATA_ROOT + "investment-context-v2.json", headers={"Cache-Control": "no-cache"})
+    root = DATA_ROOT.replace("/close-data/", "/" + parent_sha + "/") if parent_sha else DATA_ROOT
+    request = urllib.request.Request(root + "investment-context-v2.json", headers={"Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=15) as response:
         raw = response.read(65537)
     context = validate_context(raw, now)
@@ -252,13 +254,16 @@ def current_macro_context(day, now):
 def bind_frozen_macro(folder, day, now=None):
     """价格归档保持原时刻；正式评分单独绑定真实当前宏观证据。"""
     observed = now if now is not None else datetime.now(TZ)
-    value = current_macro_context(day, observed)
+    frozen = Path(folder) / "continuity-input.json"
+    previous = json.loads(frozen.read_text(encoding="utf-8")) if frozen.exists() else read_previous("stock")
+    value = current_macro_context(day, observed, parent_sha=previous["parent_sha"])
+    atomic_json(frozen, previous)
     bound = now if now is not None else datetime.now(TZ)
     from touzi.close_snapshot import canonical_macro_basis
     canonical_macro_basis(value, day.isoformat(), bound.isoformat())
     path = Path(folder) / "context.json"
     context = json.loads(path.read_text(encoding="utf-8"))
-    context.update(macro_context=value, macro_score=value["macro"]["score"], macro_bound_at=bound.isoformat())
+    context.update(macro_context=value, macro_score=value["macro"]["score"], macro_bound_at=bound.isoformat(), continuity_parent_sha=previous["parent_sha"])
     atomic_json(path, context)
 
 
@@ -440,13 +445,28 @@ def worker(folder, code, output):
         raise ValueError("该股票必要明细全部不可用")
     score_started = time.monotonic()
     emit_diagnostic(diagnostic, "score", "start")
-    score = screener.score_one(meta, raw)
+    if "continuity_parent_sha" in context:
+        from touzi.score_continuity import validate_continuity, public_basis, validate_result_binding
+        previous = json.loads((Path(folder) / "continuity-input.json").read_text(encoding="utf-8"))
+        if previous["parent_sha"] != context["continuity_parent_sha"]:
+            raise ValueError("个股续分基准提交不符")
+        prior = previous.get("legacy")
+        legacy = {"as_of": prior["as_of"], "entry": prior["entries"][code]} if prior and code in prior["entries"] else None
+        score = screener.score_one(meta, raw, previous_continuity=previous["states"].get(code), legacy=legacy)
+    else:
+        score = screener.score_one(meta, raw)
     emit_diagnostic(diagnostic, "score", "ok", score_started)
     if not math.isfinite(float(score.total)):
         raise ValueError("未得到有效评分")
     export_started = time.monotonic()
     emit_diagnostic(diagnostic, "export", "start")
     entry = public_entry(score, cfg, context["macro_score"], context["quote_times"][code])
+    if "continuity_parent_sha" in context:
+        state = validate_continuity(score.continuity, as_of=context["score_date"])
+        if public_basis(state) != entry.get("score_basis"):
+            raise ValueError("个股续分结果与公共basis不符")
+        validate_result_binding(state, entry)
+        atomic_json(Path(output).with_suffix(".continuity.json"), state)
     atomic_json(output, entry)
     emit_diagnostic(diagnostic, "export", "ok", export_started)
     emit_diagnostic(diagnostic, "worker", "ok", started)
@@ -457,7 +477,7 @@ def score_batch(folder, batch, output, workers=6, stock_timeout=90):
     context = json.loads((folder / "context.json").read_text(encoding="utf-8"))
     batches = json.loads((folder / "batches.json").read_text(encoding="utf-8"))
     row = next(row for row in batches if row["batch"] == batch)
-    entries, failures, diagnostics = {}, {}, {}
+    entries, failures, diagnostics, candidate_states = {}, {}, {}, {}
     def one(code):
         # 独立进程预算避免任何上游库永久阻塞线程退出；只终止本脚本创建的子进程。
         result_path = output / f"entry-{code}.json"
@@ -480,11 +500,13 @@ def score_batch(folder, batch, output, workers=6, stock_timeout=90):
                 failures[code] = error
             else:
                 entries[code] = entry
+                if "continuity_parent_sha" in context:
+                    candidate_states[code] = json.loads((output / f"entry-{code}.continuity.json").read_text(encoding="utf-8"))
             diagnostics[code] = read_diagnostics((output / f"entry-{code}.json").with_suffix(".diagnostics.json"))
             # 每完成一只就持久化，任务终止仍可诊断真实进度。
             atomic_json(output / "batch.json", {"batch": batch, "score_date": context["score_date"],
                         "expected": row["codes"], "entries": entries, "failures": failures,
-                        "diagnostics": diagnostics})
+                        "diagnostics": diagnostics, **({"continuity_parent_sha": context["continuity_parent_sha"], "continuity_states": candidate_states} if "continuity_parent_sha" in context else {})})
 
 
 def validate_entry_financial_age(entry, now):
@@ -517,7 +539,7 @@ def assemble(folder, results, output, now=None):
         found[item["batch"]] = item
     if set(found) != {b["batch"] for b in batches}:
         raise ValueError("仍有批次没有完成，不覆盖上次收盘评分")
-    entries, failed, seen = {}, {}, set()
+    entries, failed, seen, candidates = {}, {}, set(), {}
     for batch in batches:
         result = found[batch["batch"]]
         actual = set(result["entries"]) | set(result["failures"])
@@ -525,6 +547,16 @@ def assemble(folder, results, output, now=None):
                 or set(result["entries"]) & set(result["failures"]) or actual & seen):
             raise ValueError("批次日期、代码或完成计数不一致")
         seen |= actual
+        if "continuity_parent_sha" in context:
+            if result.get("continuity_parent_sha") != context["continuity_parent_sha"] or set(result.get("continuity_states", {})) != set(result["entries"]):
+                raise ValueError("批次续分基准提交或代码不一致")
+            from touzi.score_continuity import validate_continuity, public_basis, validate_result_binding
+            for code, state in result["continuity_states"].items():
+                validate_continuity(state, as_of=context["score_date"])
+                if public_basis(state) != result["entries"][code].get("score_basis"):
+                    raise ValueError("批次续分公共结果不符")
+                validate_result_binding(state, result["entries"][code])
+            candidates.update(result["continuity_states"])
         entries.update(result["entries"])
         failed.update(result["failures"])
     built_at = now or datetime.now(TZ)
@@ -547,6 +579,14 @@ def assemble(folder, results, output, now=None):
         raise ValueError("独立宏观绑定时间不可信")
     manifest, files = export_snapshot(entries, config(), context["score_date"], context["quote_at"], counts,
                                       built_at.isoformat(), macro_context=context.get("macro_context"))
+    if "continuity_parent_sha" in context:
+        from scripts.score_continuity_io import stock_assets
+        previous = json.loads((folder / "continuity-input.json").read_text(encoding="utf-8"))
+        if previous["parent_sha"] != context["continuity_parent_sha"]:
+            raise ValueError("组装续分基准提交不符")
+        states = dict(previous["states"])
+        states.update({code: candidates[code] for code in entries})
+        files.update(stock_assets(states, context["score_date"], previous))
     write_snapshot(Path(output), files)
     atomic_json(Path(output) / "close-failures.json", {"score_date": context["score_date"], "failures": failed})
     return manifest

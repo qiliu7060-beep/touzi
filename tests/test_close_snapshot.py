@@ -23,6 +23,15 @@ BUILT = "2026-10-23T17:23:00+08:00"
 
 
 class CloseSnapshotTests(unittest.TestCase):
+    def test_legacy_stockscore_omits_absent_basis_but_rejects_invalid_explicit_basis(self):
+        from touzi.screener import StockScore
+        base = self.sample()
+        score = StockScore(**{key: getattr(base, key) for key in StockScore.__dataclass_fields__ if hasattr(base, key)})
+        self.assertNotIn("score_basis", public_entry(score, load_config(), 50, QUOTE))
+        score.score_basis = {}
+        with self.assertRaises(ValueError):
+            public_entry(score, load_config(), 50, QUOTE)
+
     def test_actual_pandas_dividend_rows_and_array_context_keep_shape(self):
         import pandas as pd
         import numpy as np

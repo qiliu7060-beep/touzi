@@ -26,6 +26,9 @@ on:
       - 'scripts/production_request.py'
       - 'tests/test_production_request.py'
       - '.github/workflows/close-freeze.yml'
+      - 'touzi/score_continuity.py'
+      - 'scripts/score_continuity_io.py'
+      - 'tests/test_score_continuity*.py'
       - 'scripts/close_batch.py'
       - 'scripts/publish_close.py'
       - 'scripts/check_close_snapshot.mjs'
@@ -70,7 +73,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: python -m unittest tests.test_production_request tests.test_close_snapshot tests.test_close_batch tests.test_close_macro tests.test_close_schedule tests.test_buy_decision tests.test_sell_snapshot tests.test_holding_decision
+      - run: python -m unittest tests.test_production_request tests.test_close_snapshot tests.test_close_batch tests.test_close_macro tests.test_close_schedule tests.test_buy_decision tests.test_sell_snapshot tests.test_holding_decision tests.test_score_continuity tests.test_score_continuity_io
 
       - name: Check capital and domestic liquidity
         run: |

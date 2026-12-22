@@ -38,10 +38,26 @@ def money_momentum(frame, column, as_of):
             "note": "同比增速动能；改善不等于资金已流入股票"}
 
 
-def score_domestic(money, policy, reserve, as_of):
+def continued_money_momentum(frame, column, as_of, *, previous=None, legacy=None, now=None, source_ok=True, config_version="money-momentum-v1"):
+    """当前来源及陈旧门槛先查；日历推进不解冻原六个月数值窗口。"""
+    from ..score_continuity import resolve_component
+    if column not in {"m1_yoy", "m2_yoy"}:
+        raise ValueError("未知货币口径")
+    money_momentum(frame, column, as_of)
+    name = "m1" if column == "m1_yoy" else "m2"
+    old = None
+    if legacy and frame.index.max().date() <= pd.Timestamp(legacy["as_of"]).date():
+        old = {"as_of": legacy["as_of"], "result": {"part": legacy["part"]}}
+    config = {"column": column, "definition_version": "pbc-m1-2025" if name == "m1" else "source-current",
+              "months": 6, "split": 3, "slope": 25, "config_version": config_version}
+    return resolve_component("domestic_"+name, frame[[column]], config, "money-"+name+"-clock-v1", str(pd.Timestamp(as_of).date()),
+        lambda day: {"part": money_momentum(frame, column, day)}, previous=previous, legacy=old, now=now, source_ok=source_ok)
+
+
+def score_domestic(money, policy, reserve, as_of, money_parts=None):
     parts = {}
-    for key, getter in (("m1", lambda: money_momentum(money, "m1_yoy", as_of)),
-                        ("m2", lambda: money_momentum(money, "m2_yoy", as_of)),
+    for key, getter in (("m1", lambda: money_parts["m1"] if money_parts is not None else money_momentum(money, "m1_yoy", as_of)),
+                        ("m2", lambda: money_parts["m2"] if money_parts is not None else money_momentum(money, "m2_yoy", as_of)),
                         ("policy_rate", lambda: policy), ("reserve_ratio", lambda: reserve)):
         try:
             item = getter()

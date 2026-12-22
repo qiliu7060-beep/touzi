@@ -164,6 +164,8 @@ class StockScore:
     data_flags: dict[str, Any] = field(default_factory=dict)
     live_input: dict[str, Any] | None = None
     capital_analysis: dict[str, Any] | None = None
+    continuity: dict[str, Any] = field(default_factory=dict)
+    score_basis: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -339,6 +341,12 @@ class Screener:
             emit_diagnostic(diagnostic, key, "start")
             try:
                 out[key] = fn()
+                if key == "div":
+                    saved = self.cache.saved_at(f"div_detail_{code}")
+                    checked = pd.Timestamp.now(tz="UTC")
+                    actual = pd.Timestamp(saved) if saved is not None else None
+                    healthy = actual is not None and actual.tzinfo is not None and 0 <= (checked-actual).total_seconds() < self.ttls["fund"]*86400
+                    out["div_source"] = {"source_status": "ok" if healthy else "failed", "fetched_at": actual.isoformat() if actual is not None and actual.tzinfo is not None else None}
                 if diagnostic is not None:
                     value = out[key]
                     populated = any(frame is not None and len(frame) for frame in value.values()) if isinstance(value, dict) else value is not None and len(value) > 0
@@ -360,6 +368,9 @@ class Screener:
         as_of: pd.Timestamp | str | None = None,
         point_in_time: bool = False,
         strict_history: bool = False,
+        previous_continuity=None,
+        legacy=None,
+        continuity_now=None,
     ) -> StockScore:
         """把一只股票的明细数据打分。
 
@@ -372,6 +383,11 @@ class Screener:
         """
         cfg = self.cfg
         as_of_ts = self.as_of if as_of is None else pd.Timestamp(as_of)
+        from .score_continuity import empty_continuity, public_basis, resolve_component, validate_continuity
+        continuity = empty_continuity()
+        use_continuity = self.live and not point_in_time
+        previous = validate_continuity(previous_continuity, as_of=str(as_of_ts.date())) if previous_continuity is not None else None
+        checked_now = (pd.Timestamp(continuity_now).tz_convert("Asia/Shanghai") if continuity_now is not None else pd.Timestamp.now(tz="Asia/Shanghai")) if use_continuity else as_of_ts
         if strict_history:
             if not point_in_time:
                 raise ValueError("strict_history requires point_in_time=True")
@@ -426,8 +442,20 @@ class Screener:
                     price = float(s_close.iloc[-1])
         div = _clip_history(raw.get("div"), as_of_ts)
         div_row = (self._div_summary_map().get(code) if not strict_history and getattr(self, "_div_summary", None) is not None else None)
+        statistics = None
+        div_source = raw.get("div_source") or {}
+        if use_continuity and previous and "dividend_statistics" in previous["components"] and (raw.get("div") is None or div_source.get("source_status") != "ok"):
+            raise ValueError("分红来源本轮未核验，保留旧评分但不晋升当前记录")
+        if use_continuity and raw.get("div") is not None and div_source.get("source_status") == "ok":
+            def calculate_statistics(day):
+                data = build_dividend_input(code, name, _clip_history(raw["div"], pd.Timestamp(day)), None, as_of=day)
+                return {key: data[key] for key in ("dps_ttm", "consecutive_years", "dividend_count_detail")}
+            component = resolve_component("dividend_statistics", raw["div"], dict(cfg.dividend), "dividend-statistics-clock-v1",
+                str(as_of_ts.date()), calculate_statistics, previous=previous, now=checked_now.to_pydatetime())
+            continuity["components"]["dividend_statistics"] = component
+            statistics = component["result"]
         din = build_dividend_input(code, name, div, float(price) if np.isfinite(price) else None,
-                                   div_row, as_of=as_of_ts)
+                                   div_row, as_of=as_of_ts, statistics=statistics)
         dy = din.get("dividend_yield", float("nan"))
         if strict_history and not raw.get("div_history_complete", False):
             dy = float("nan")
@@ -441,9 +469,39 @@ class Screener:
             qsum["indicator_evidence"] = {k: {**source, "report_periods": [], "disclosed_at": None}
                                           for k in ("roe", "cashflow", "stability")}
         # 更正后的当前报表不可回填历史回测。
-        qsum["financial_analysis"] = analyze_financials(
+        current_analysis = analyze_financials(
             None if point_in_time else raw.get("statements"), industry,
-            pd.Timestamp.now(tz="Asia/Shanghai") if self.live and not point_in_time else as_of_ts)
+            checked_now)
+        scoring_day = None
+        tables = raw.get("statements") or {}
+        if use_continuity and all(tables.get(key) is not None and len(tables[key]) for key in ("lrb", "llb", "fzb")):
+            # 仅可信真实获取时间允许延续数值窗口；报告期是否满足当前门槛另查。
+            fetched = [pd.to_datetime(frame["fetched_at"], utc=True, errors="coerce") for key, frame in tables.items() if key in ("lrb", "llb", "fzb") and "fetched_at" in frame]
+            healthy = len(fetched) == 3 and all(not stamps.isna().any() and ((checked_now.tz_convert("UTC")-stamps).dt.total_seconds().between(-60,86400)).all() for stamps in fetched)
+            if healthy:
+                def calculate_window(day):
+                    analysis = analyze_financials(tables, industry, checked_now, scoring_as_of=day)
+                    return {"scoring_as_of": day, "window": analysis["window"],
+                            "metrics": {key: analysis["metrics"][key]["value"] for key in ("debt_equity", "capex_to_profit")}}
+                old_window = None
+                old_entry = (legacy or {}).get("entry", {})
+                if legacy and old_entry.get("quality") is not None:
+                    old_day = str(legacy["as_of"])[:10]
+                    latest_raw = max(pd.to_datetime(tables[key]["report_date"]).max() for key in ("lrb", "llb", "fzb"))
+                    old_analysis = analyze_financials(tables, industry, checked_now, scoring_as_of=old_day)
+                    old_quality = score_quality(QualityInput(code=code, name=name, industry=industry, **qsum, financial_analysis=old_analysis), cfg)
+                    if latest_raw.date() <= pd.Timestamp(old_day).date() and np.isfinite(old_quality.score) and abs(old_quality.score-float(old_entry["quality"])) <= 1e-8:
+                        old_window = {"as_of": old_day, "result": calculate_window(old_day)}
+                component = resolve_component("quality_window", {key: tables[key] for key in ("lrb", "llb", "fzb")},
+                    {"quality": dict(cfg.quality), "industry": industry}, "financial-window-clock-v1", str(as_of_ts.date()),
+                    calculate_window, previous=previous, legacy=old_window, now=checked_now.to_pydatetime())
+                continuity["components"]["quality_window"] = component
+                scoring_day = component["scoring_as_of"]
+            elif previous and "quality_window" in previous["components"]:
+                raise ValueError("财务来源本轮未核验，不能续分晋升当前记录")
+        elif use_continuity and previous and "quality_window" in previous["components"]:
+            raise ValueError("财务必要原始表缺失，不能续分晋升当前记录")
+        qsum["financial_analysis"] = analyze_financials(raw.get("statements"), industry, checked_now, scoring_as_of=scoring_day) if scoring_day is not None else current_analysis
         if qsum:
             flags["质量报告期"] = f"{qsum.get('periods_annual', 0)} 个年报 / 共 {qsum.get('periods', 0)} 期"
 
@@ -472,10 +530,33 @@ class Screener:
                 pb_percentile_industry=self._ind_percentile(industry, "pb", pb) if use_cs else float("nan"),
             )
         parts["valuation"] = score_valuation(valuation_input, cfg)
+        if statistics is not None:
+            parts["valuation"].detail["dividend_statistics"] = dict(statistics)
         parts["quality"] = score_quality(QualityInput(code=code, name=name, industry=industry, **qsum), cfg)
+        if scoring_day is not None:
+            # 展示保留数值评分依据，但买卖资格消费本轮实际财务状态和取数时间。
+            scoring_quality = parts["quality"].detail["financial_analysis"].get("quality", {})
+            scoring_quality["scoring_as_of"] = scoring_day
+            scoring_quality["scoring_window"] = continuity["components"]["quality_window"]["result"]["window"]
+            scoring_quality["scoring_metrics"] = continuity["components"]["quality_window"]["result"]["metrics"]
+            current_analysis["quality"] = scoring_quality
+            parts["quality"].detail["financial_analysis"] = current_analysis
         dividend_input = {**din, "bond_yield": (
             history_last(raw.get("bond_hist")) if strict_history else self._bond_yield())}
         parts["dividend"] = score_dividend(dividend_input, cfg)
+        if use_continuity:
+            def calculate_policy(day):
+                return {"score": float(score_policy({**pin, "as_of": day}, cfg).score)}
+            old = None
+            if legacy and legacy.get("entry", {}).get("policy") is not None and legacy["entry"].get("industry") == industry:
+                events = pin["events"]
+                dates = pd.to_datetime(events["date"], errors="coerce") if events is not None and len(events) and "date" in events else pd.Series(dtype="datetime64[ns]")
+                if dates.empty or dates.max().date() <= pd.Timestamp(legacy["as_of"]).date():
+                    old = {"as_of": legacy["as_of"], "result": {"score": legacy["entry"]["policy"]}}
+            component = resolve_component("policy", {"industry": industry, "table": pin["policy_table"], "events": pin["events"]},
+                dict(cfg.policy), "stock-policy-clock-v1", str(as_of_ts.date()), calculate_policy, previous=previous, legacy=old, now=checked_now.to_pydatetime())
+            continuity["components"]["policy"] = component
+            pin["as_of"] = component["scoring_as_of"]
         parts["policy"] = score_policy(pin, cfg) if not strict_history else RuleResult(
             "政策", float("nan"), "缺少历史版本", explain="当前人工政策表不能回填历史")
         if strict_history:
@@ -555,6 +636,8 @@ class Screener:
             parts=parts, total=total, grade=_grade(total), data_flags=flags,
             live_input=live_input,
             capital_analysis=capital_analysis,
+            continuity=continuity if use_continuity else {},
+            score_basis=public_basis(continuity) if use_continuity else None,
         )
 
     # ------------------------------------------------------------ 懒加载的辅助表

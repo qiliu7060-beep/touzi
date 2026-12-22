@@ -27,13 +27,31 @@ def _stamp(value):
     return result.astimezone(TZ)
 
 
-def publish(file, token, request=None, now=None, context_file=None):
+def validate_continuity_asset(file, complete, continuity_file=None):
+    continuity_raw = continuity = None
+    if complete is not None and "score_basis" in complete:
+        from scripts.score_continuity_io import MACRO, validate_macro_asset, validate_accepted_times
+        from touzi.score_continuity import public_basis, validate_result_binding
+        path = Path(continuity_file) if continuity_file else Path(file).parent / MACRO
+        continuity_raw = path.read_bytes()
+        if len(continuity_raw) > 1024 * 1024:
+            raise ValueError("宏观续分状态超限")
+        continuity = validate_macro_asset(json.loads(continuity_raw))
+        if continuity["snapshot_id"] != complete["snapshot_id"] or continuity["as_of"] != complete["as_of"] or public_basis(continuity["state"]) != complete["score_basis"]:
+            raise ValueError("宏观续分状态与发布版本不符")
+        validate_result_binding(continuity["state"], complete)
+        validate_accepted_times(continuity["state"], complete["built_at"])
+    return continuity_raw, continuity
+
+
+def publish(file, token, request=None, now=None, context_file=None, continuity_file=None):
     raw = Path(file).read_bytes()
     value = validate(raw, now)
     complete_raw = Path(context_file).read_bytes() if context_file is not None else None
     complete = validate_context(complete_raw, now) if complete_raw is not None else None
     if complete is not None and project_v1(complete) != value:
         raise ValueError("完整宏观版本与v1投影不一致")
+    continuity_raw, continuity = validate_continuity_asset(file, complete, continuity_file)
     if not token:
         raise ValueError("缺少流水线凭据")
     def api(method, path, data=None, missing=False):
@@ -70,6 +88,10 @@ def publish(file, token, request=None, now=None, context_file=None):
             assets = [(FILENAME, raw)]
             if complete_raw is not None:
                 assets.append(("investment-context-v2.json", complete_raw))
+            if continuity is not None:
+                from scripts.score_continuity_io import MACRO, assert_publish_base
+                assert_publish_base(api, parent, MACRO, continuity)
+                assets.append((MACRO, continuity_raw))
             entries = []
             for name, content in assets:
                 blob = api("POST", "/git/blobs", {"content": base64.b64encode(content).decode(), "encoding": "base64"})
@@ -100,6 +122,7 @@ def main():
             complete = validate_context(Path(args.context).read_bytes())
             if project_v1(complete) != result:
                 raise ValueError("完整宏观版本与v1投影不一致")
+            validate_continuity_asset(args.file, complete)
     else:
         result = publish(args.file, os.environ.get("GH_TOKEN", ""), context_file=args.context)
     print(json.dumps({"validated": True, "as_of": result["as_of"]} if args.validate_only else result, ensure_ascii=False))

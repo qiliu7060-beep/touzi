@@ -172,6 +172,7 @@ class MacroInputTests(unittest.TestCase):
 
     def test_current_build_reuses_bond_fetch_and_exports_actual_times(self):
         ctx = build_ctx()
+        ctx.score_basis = None
         with patch("scripts.build_investment.build_macro_context", return_value=ctx) as source:
             value = build(NOW)
         self.assertEqual(source.call_args.kwargs["input_policy"], "upstream-observed-live")

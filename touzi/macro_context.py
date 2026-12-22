@@ -124,7 +124,7 @@ def validate_context(raw, now=None, freshness=True):
     if len(raw) > MAX_CONTEXT_BYTES:
         raise ValueError("宏观完整结果大小超限")
     fields = {"schema_version", "kind", "formula_version", "input_policy", "snapshot_id", "rule_version", "as_of", "built_at", "trading_calendar", "macro", "bond", "errors"}
-    if not isinstance(value, dict) or set(value) != fields or type(value["schema_version"]) is not int or value["schema_version"] != 2 or value["kind"] != "touzi-investment-v2" or value["formula_version"] not in ("touzi-macro-v1", "touzi-macro-v2-liquidity") or value["input_policy"] != "upstream-observed-live":
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {"score_basis"}) or type(value["schema_version"]) is not int or value["schema_version"] != 2 or value["kind"] != "touzi-investment-v2" or value["formula_version"] not in ("touzi-macro-v1", "touzi-macro-v2-liquidity") or value["input_policy"] != "upstream-observed-live":
         raise ValueError("宏观完整结果格式错误")
     macro = value["macro"]
     if not isinstance(macro, dict) or set(macro) != {"score", "position", "computed_at", "status", "regime", "weights", "rules", "inputs", "freshness"} or macro["freshness"] != "source-checked":
@@ -186,6 +186,16 @@ def validate_context(raw, now=None, freshness=True):
         raise ValueError("旧公式不能冒充已使用资金输入")
     computed = _stamp(macro["computed_at"])
     built = _stamp(value["built_at"])
+    if "score_basis" in value:
+        from .score_continuity import validate_continuity
+        basis = validate_continuity(value["score_basis"], as_of=value["as_of"], with_results=False)
+        if not set(basis["components"]) <= {"domestic_policy_rate", "domestic_reserve_ratio", "domestic_m1", "domestic_m2"} or any(_stamp(item["accepted_at"]) > computed for item in basis["components"].values()):
+            raise ValueError("宏观续分基准与本轮计算时间不一致")
+        if basis["components"] and not liquidity:
+            raise ValueError("旧宏观公式不能声明国内资金续分依据")
+        for component_key, part_key in (("domestic_policy_rate", "policy_rate"), ("domestic_reserve_ratio", "reserve_ratio"), ("domestic_m1", "m1"), ("domestic_m2", "m2")):
+            if component_key in basis["components"] and rules["domestic"]["detail"]["parts"][part_key]["observation_date"] > basis["components"][component_key]["scoring_as_of"]:
+                raise ValueError("宏观续分观测日期不能晚于评分基准")
     for key, item in inputs.items():
         if not isinstance(item, dict) or set(item) != INPUT_FIELDS:
             raise ValueError("宏观输入字段不完整")

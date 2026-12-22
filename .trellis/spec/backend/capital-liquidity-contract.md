@@ -20,6 +20,8 @@
 
 M1/M2各用连续六个已公布月份，delta为最近三月同比均值减此前三月均值（百分点），分数clip(50+25delta,0,100)。M1窗口不得跨入未经核验的旧口径。利率六个月同工具调整净bp得clip(50-delta_bp,0,100)，纯期限切换不视为降息；准备金人民币全面调整净百分点得clip(50-50delta_pp,0,100)。LPR、剪刀差及未接入北向不重复加方向分。
 
+当前生产按[续分合同](./score-continuity-contract.md)保留四个国内子项的原评分时钟：相同原始资料下不因六个月退出或M1/M2跨月筛选改变原分；真正新增/修订/配置变化再使用上述公式。当前月份陈旧、取源失败和口径未知继续拒绝current，不能借旧评分基准晋升来源健康。历史研究默认计算不切换该策略。
+
 StockScore/公开entry使用capital_analysis：schema_version1、rule_version=capital-ranking-v1、status=ok|partial|unavailable、score=有限0–100或null、as_of、parts、evidence、missing。五子项volume_direction/volume_activity/households/holder_change/holder_continuity权重.30/.10/.25/.25/.10。只有全部核验才有完整资金分。
 
 manifest index可含grade、capital_score、capital_status，必须与分片一致；旧无字段记录仍可读但不能声称资金已评估。排序为动作资格→基本面评级→完整资金优先及资金降序→基本面总分→代码；同档未覆盖样本单列保留基本面顺序。Worker先对完整索引排序再分页，不能只重排一页。
