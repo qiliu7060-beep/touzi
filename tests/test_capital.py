@@ -90,12 +90,10 @@ class CapitalTests(unittest.TestCase):
         self.assertIsNone(normalize_holders(holders,DAY)[0]["holders"][0]["eligible"])
 
     def test_real_adapter_is_wired_and_failure_partial(self):
-        def request(url, params, proxy):
-            if "kline" in url:
-                return {"data":{"code":"600519","klines":[f'{b["date"]},1,{b["close"]},1,1,{b["volume"]},{b["amount"]}' for b in inputs()["prices"]]}}
-            raise TimeoutError("fixture unavailable")
-        with patch("touzi.data.capital._request", side_effect=request):
+        with patch("touzi.data.capital.fetch_capital_prices", return_value=inputs()["prices"]) as price_fetch, \
+             patch("touzi.data.capital._request", side_effect=TimeoutError("fixture unavailable")):
             raw = fetch_capital_inputs("600519",None,as_of=NOW)
+        self.assertEqual(price_fetch.call_args.args, ("600519", DAY))
         result = assess_capital(raw,DAY)
         self.assertEqual(len(raw["prices"]),30)
         self.assertEqual(raw["evidence"]["holders"]["fetch_status"],"failed")
@@ -107,7 +105,8 @@ class CapitalTests(unittest.TestCase):
             def now(cls, tz=None):
                 return NOW
         with patch("touzi.data.capital.datetime", FixedDatetime), \
-             patch("touzi.data.capital._request", side_effect=TimeoutError("fixture")):
+             patch("touzi.data.capital._request", side_effect=TimeoutError("fixture")), \
+             patch("touzi.data.capital.fetch_capital_prices", side_effect=TimeoutError("fixture")):
             current = fetch_capital_inputs("600519", None, as_of=datetime(2026,10,23))
             historical = fetch_capital_inputs("600519", None, as_of=datetime(2026,10,22))
         self.assertEqual(current["as_of"], DAY)

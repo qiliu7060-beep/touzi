@@ -9,6 +9,7 @@ import time
 
 from ..market_calendar import TZ, adjacent_day, trading_day
 from .stock import plain_code
+from .capital_price import PRICE_SOURCE, PRICE_UNIT_VERSION, fetch_capital_prices, validate_price_rows
 
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 
@@ -99,7 +100,7 @@ def normalize_holders(rows, day):
 
 
 def fetch_capital_inputs(code, cache, proxy=None, as_of=None):
-    """最多三路并发、每源一次请求；按真实抓取时间缓存，不读过期缓存冒充今日。"""
+    """最多三类并发，量价为固定双基准各一次请求；按真实抓取时间缓存，不读过期缓存冒充今日。"""
     code = plain_code(code)
     now = datetime.now(TZ)
     evaluation = as_of or now
@@ -115,32 +116,28 @@ def fetch_capital_inputs(code, cache, proxy=None, as_of=None):
     day = day.isoformat()
 
     def prices():
-        secid = ("1." if code.startswith("6") else "0.") + code
-        payload = _request("https://push2his.eastmoney.com/api/qt/stock/kline/get", {
-            "secid": secid, "klt": 101, "fqt": 1, "lmt": 100, "end": day.replace("-", ""),
-            "fields1": "f1,f2,f3,f4,f5,f6", "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"}, proxy)
-        data = payload.get("data") or {}
-        if str(data.get("code")) != code:
-            raise ValueError("日线代码不符或源无数据")
-        rows = []
-        for line in data["klines"]:
-            fields = line.split(",")
-            rows.append({"date": fields[0], "close": _num(fields[2]), "volume": _num(fields[5]), "amount": _num(fields[6])})
-        return [r for r in rows if r["date"] <= day and r["volume"] is not None and r["volume"] > 0]
+        return fetch_capital_prices(code, day, proxy=proxy, now=now)
 
-    getters = {"prices": (prices, "eastmoney:stock-kline-qfq", 1 / 24),
+    getters = {"prices": (prices, PRICE_SOURCE, 1 / 24),
                "households": (lambda: normalize_counts(_table("RPT_HOLDERNUM_DET", code, proxy), day), "eastmoney:RPT_HOLDERNUM_DET", 1),
                "holders": (lambda: normalize_holders(_table("RPT_F10_EH_FREEHOLDERS", code, proxy), day), "eastmoney:RPT_F10_EH_FREEHOLDERS", 1)}
 
     def fetch(item):
         name, (getter, source, ttl) = item
-        key = f"capital_v1_{name}_{code}_{day}"
+        key = f"capital_{PRICE_UNIT_VERSION}_{code}_{day}" if name == "prices" else f"capital_v1_{name}_{code}_{day}"
         try:
             cached = cache.get(key, ttl_days=ttl) if cache is not None else None
             if cached is not None and len(cached):
                 record = cached.iloc[0].to_dict()
                 rows = json.loads(record["payload"])
                 fetched = record["fetched_at"]
+                if name == "prices":
+                    if record.get("source") != PRICE_SOURCE or record.get("unit_version") != PRICE_UNIT_VERSION:
+                        raise ValueError("资金量价缓存来源或单位版本不符")
+                    validate_price_rows(rows, day)
+                    stamp = datetime.fromisoformat(fetched)
+                    if stamp.tzinfo is None or not 0 <= (now - stamp).total_seconds() <= 3600:
+                        raise ValueError("资金量价缓存原始获取时点无效")
                 state = "cache"
             else:
                 rows = getter()
@@ -150,7 +147,7 @@ def fetch_capital_inputs(code, cache, proxy=None, as_of=None):
                 state = "network"
                 if cache is not None:
                     import pandas as pd
-                    cache.put(key, pd.DataFrame([{"payload": json.dumps(rows, ensure_ascii=False), "fetched_at": fetched}]))
+                    cache.put(key, pd.DataFrame([{"payload": json.dumps(rows, ensure_ascii=False), "fetched_at": fetched, **({"source": PRICE_SOURCE, "unit_version": PRICE_UNIT_VERSION} if name == "prices" else {})}]))
             return name, rows, {"source": source, "fetched_at": fetched, "fetch_status": state, "observation_date": day if name == "prices" else rows[0]["report_date"], "rows": rows}
         except Exception as exc:
             return name, [], {"source": source, "fetched_at": None, "fetch_status": "failed", "error": type(exc).__name__}

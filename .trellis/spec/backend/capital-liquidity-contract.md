@@ -10,6 +10,7 @@
 - touzi.data.domestic_liquidity 的 fetch_policy_operations、policy_change、fetch_reserve、reserve_change：官方操作及全面准备金证据。
 - build_macro_context(...,input_policy="upstream-observed-live")：启用新当前公式；默认historical-aligned保留旧研究能力。
 - touzi.data.capital.fetch_capital_inputs(code,cache,proxy=None,as_of=None)：有界获取公开个股证据。
+- touzi.data.capital_price.fetch_capital_prices(code,day,proxy=None,now=None)、normalize_capital_prices(code,adjusted,raw,day,now=None)、validate_price_rows(rows,day)：固定腾讯双基准量价，规范为股/元。
 - touzi.signals.capital.assess_capital(raw=None,as_of=None,now=None)、capital_sort_key(entry)：纯资金计算及统一Python排序。
 - webapp/lib/close-browser.mjs 的sortCloseIndex、validateCapitalAnalysis、closeCapitalEvidenceHTML：共享浏览器/Worker资金合同；investment-browser校验和展示宏观。
 
@@ -25,6 +26,12 @@ manifest index可含grade、capital_score、capital_status，必须与分片一�
 
 股东户数使用连续可比季度，十大流通股东保留披露日、名单及分类。身份未知不可猜，退出前十不推为0股；相同公司行动基准无法核验时不作完整分。日频量价和季度结构分别显示日期。
 
+量价B固定 `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get` 的普通/qfq各一次320条，不执行脚本/JSONP、不跟随重定向；两路同15秒读取期限，响应最多256KiB。明确支持000/001/002/003/300/301/600/601/603/605/688普通A类，指数/基金/B股等拒绝。688源成交量为原生股（乘1），其余列明类别为手（乘100），成交额万元乘10000为元；这是跨类别公开样本及原价VWAP区间核验后的固定源合同，不能照搬vendor的sz000豁免或运行时挑乘数。逐行raw VWAP按明确显示舍入容差核验，普通/qfq量额必须一致。
+
+全部完整日线先验证日期、OHLC及有限非负量额，包括将裁剪的最旧额外行；最多321，不能先slice吞坏行。只实际未收盘今日形成行可按日期排除，盘后不能排除今日坏完整行。完整序列至多差一条最旧行且连续后缀完全相同；中间缺日、不同尾日及任意交集拒绝。核验日历中完整D必须最后且非零成交、交易日不缺失；真实零成交行先验证零量/零额一致，最后给统计时剔除，至少26有效行。完整D资本统计不套用下单当前quote两分钟限制。
+
+价格缓存key包含 `tx-capital-v2-shares-yuan-star-native`，record的source/unit_version必须匹配，原1小时TTL及真实带时区fetched_at保留；旧Eastmoney价格缓存不能重标腾讯，失败不回退旧D或刷新缓存时间。股东两源及其缓存不变；恢复价格40%两个子分不等于身份未知的完整资金分已核验。
+
 ## 4. Validation & Error Matrix
 
 | 场景 | 行为 |
@@ -34,6 +41,8 @@ manifest index可含grade、capital_score、capital_status，必须与分片一�
 | 个股部分源失败或分类/股本未知 | 基本面仍可保留；资金partial/null，列出实际缺项 |
 | 资金分与parts加权、status、日期或index不一致 | 浏览器/Worker拒绝新记录，保留旧合格版本 |
 | 个股尚未完成本交易日收盘 | 只使用最近完整交易日，不拿形成中日线计算 |
+| 腾讯量价单位/普通qfq量额不符、缺成交额、坏完整行或窗口中间缺日 | 价格来源失败、量价待核验，不选择其它乘数/字段凑齐 |
+| 旧价格provider或unit版本缓存 | 不接受为新源；实际新取源或明确失败，不续写时间 |
 | 旧宏观/旧资金快照 | 显式旧能力，不拼成新公式已覆盖 |
 
 ## 5. Good / Base / Bad Cases
@@ -45,6 +54,8 @@ Good：同可建仓/A评级，企业76分且资金70的股票排在企业78/资�
 tests/test_domestic_liquidity.py验证连续月、百分点、口径、工具切换及未知；test_capital.py验证真实响应形状、季度、分类、股本、缺失与子权重；test_capital_integration.py和test_close_macro.py验证本机候选/报告/实时及全池收盘入口。新Python fixture与webapp/scripts资本、宏观fixture跨语言校验。
 
 test-unified-selection覆盖资格/评级/完整资金、跨页首项及DOM；test-macro-context覆盖旧新版本、真实Python摘要与M1/M2卡片；test-close-score-service覆盖完整索引排序后分页。双镜像通过sync_live_runtime.py和sync_browser_tests.py维护；真实lint/type/build/release gate必跑。
+
+`test_capital_prices`覆盖固定688/普通单位、qfq与raw价格不同但真实量额一致、VWAP固定单位拒绝、321先验/322拒、日期/日历/中间缺失/零量/形成行/重定向/大小/缓存及只读smoke失败。独立 `capital-source-check.yml` 在相关源码push时仅contents:read，离线测试和runner真实四代码网络验收分开；`check_capital_source.py`只输出公共来源/时间/行数/两量价子分，任一失败exit1，完整资金分不伪造、不读私人数据、不发布close。首次迁移需实际runner成功，不能只凭本机网络结果结项。
 
 ## 7. Wrong vs Correct
 
