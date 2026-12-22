@@ -78,6 +78,10 @@ class API:
 
 
 class CloseMacroTests(unittest.TestCase):
+    def setUp(self):
+        source=patch('scripts.close_batch.read_previous',return_value={'parent_sha':None,'base_asset_sha256':None,'states':{},'legacy':None})
+        source.start();self.addCleanup(source.stop)
+
     def test_complete_proof_and_actual_checks_come_from_canonical(self):
         value=context()
         with tempfile.TemporaryDirectory() as folder:

@@ -91,7 +91,10 @@ const base = { schema_version: 1, kind: 'touzi-close-v1', status: 'ok', score_da
 const sourceFixture=JSON.parse(readFileSync(new URL('./capital-ranking-fixture.json',import.meta.url),'utf8')).capital_analysis;
 function verifySourceDates(render) {
   const dated={...entry(index[0]),capital_analysis:structuredClone(sourceFixture),financial_analysis:{metrics:{debt_equity:{report_date:'2026-06-30'}},fetched_at:'2026-10-23T17:00:00+08:00',source_updated_at:null}};
+  dated.score_basis={schema_version:1,policy:'unchanged-inputs-v1',components:{policy:{raw_id:'a'.repeat(64),config_id:'b'.repeat(64),formula_version:'stock-policy-clock-v1',scoring_as_of:'2026-10-01',accepted_at:'2026-10-01T10:00:00+08:00',status:'held'}}};
   const original=JSON.stringify(dated), view=new Element('section');view.innerHTML=render(dated,base);
+  assert.match(view.querySelector('[data-score-basis]').textContent,/评分依据日 2026-10-01/);
+  assert.match(view.querySelector('[data-score-basis]').textContent,/当前财务资格与来源健康另行核验/);
   assert.equal(view.querySelectorAll('[data-capital-source]').length,3);
   const price=view.querySelector('[data-capital-source="prices"]'), households=view.querySelector('[data-capital-source="households"]');
   assert.match(price.textContent,/交易日收盘/);assert.match(price.textContent,/2026-10-23/);

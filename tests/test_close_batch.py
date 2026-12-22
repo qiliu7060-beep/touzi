@@ -21,6 +21,11 @@ from tests.test_close_schedule import macro_fixture
 
 
 class CloseBatchTests(unittest.TestCase):
+    def setUp(self):
+        source = patch('scripts.close_batch.read_previous', return_value={'parent_sha':None,'base_asset_sha256':None,'states':{},'legacy':None})
+        source.start()
+        self.addCleanup(source.stop)
+
     def test_financial_age_at_publication_uses_metric_proof_and_fails_closed(self):
         from scripts.close_batch import validate_entry_financial_age
         now = datetime.fromisoformat(BUILT)
@@ -155,7 +160,7 @@ class CloseBatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch('scripts.close_batch.bound_http'), \
              patch('touzi.screener.Screener', return_value=fake), \
              patch('touzi.data.stock.fetch_realtime_quote', return_value=quotes), \
-             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now: macro_fixture(day.isoformat())), \
+             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now, **_: macro_fixture(day.isoformat())), \
              patch('touzi.util.Cache'):
             result = prepare(folder, previous={}, now=datetime(2026, 10, 26, 17, 23, tzinfo=TZ))
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8'))
@@ -195,7 +200,7 @@ class CloseBatchTests(unittest.TestCase):
              patch('scripts.close_batch.datetime') as clock, \
              patch('touzi.screener.Screener', return_value=fake), \
              patch('touzi.data.stock.fetch_realtime_quote', return_value=quotes), \
-             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now: macro_fixture(day.isoformat())), \
+             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now, **_: macro_fixture(day.isoformat())), \
              patch('touzi.util.Cache'):
             clock.now.side_effect = [start, returned, returned, returned, returned]
             self.assertTrue(prepare(folder)['run'])

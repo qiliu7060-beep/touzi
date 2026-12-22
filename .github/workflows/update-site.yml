@@ -11,6 +11,9 @@ on:
       - 'touzi/data/domestic_liquidity.py'
       - '.github/workflows/update-site.yml'
       - '.github/workflows/investment-context.yml'
+      - 'touzi/score_continuity.py'
+      - 'scripts/score_continuity_io.py'
+      - 'tests/test_score_continuity*.py'
       - 'scripts/build_investment.py'
       - 'scripts/publish_investment.py'
       - 'touzi/investment.py'
@@ -33,6 +36,7 @@ on:
       - 'touzi/util.py'
       - 'touzi/data/**'
       - 'touzi/signals/quality.py'
+      - 'touzi/signals/dividend.py'
       - 'config/settings.toml'
       - 'config/trading-calendar.json'
       - 'scripts/run_all.py'
@@ -65,6 +69,7 @@ on:
       - 'tests/test_close*.py'
       - 'scripts/market-calendar.mjs'
       - 'scripts/financial-coverage.mjs'
+      - 'scripts/score-continuity.mjs'
       - 'tests/browser/**'
       - 'tests/test_market_calendar*'
       - 'scripts/static/test_dom.cjs'
@@ -121,7 +126,7 @@ jobs:
             touzi-data-v1-
 
       - name: Check production macro gate and weekly reuse
-        run: python -m unittest tests.test_investment tests.test_publish_investment tests.test_macro_context tests.test_macro_inputs tests.test_macro_display tests.test_weekly_macro
+        run: python -m unittest tests.test_score_continuity tests.test_score_continuity_io tests.test_investment tests.test_publish_investment tests.test_macro_context tests.test_macro_inputs tests.test_macro_display tests.test_weekly_macro
 
       - name: Check capital and domestic liquidity
         run: |

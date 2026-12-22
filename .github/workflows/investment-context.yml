@@ -9,6 +9,9 @@ on:
       - 'touzi/signals/liquidity.py'
       - 'touzi/data/domestic_liquidity.py'
       - '.github/workflows/investment-context.yml'
+      - 'touzi/score_continuity.py'
+      - 'scripts/score_continuity_io.py'
+      - 'tests/test_score_continuity*.py'
       - 'scripts/build_investment.py'
       - 'scripts/publish_investment.py'
       - 'touzi/investment.py'
@@ -28,6 +31,9 @@ on:
       - 'touzi/signals/liquidity.py'
       - 'touzi/data/domestic_liquidity.py'
       - '.github/workflows/investment-context.yml'
+      - 'touzi/score_continuity.py'
+      - 'scripts/score_continuity_io.py'
+      - 'tests/test_score_continuity*.py'
       - 'scripts/build_investment.py'
       - 'scripts/publish_investment.py'
       - 'touzi/investment.py'
@@ -65,7 +71,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: python -m unittest tests.test_investment tests.test_publish_investment tests.test_macro_context tests.test_macro_inputs tests.test_macro_display tests.test_weekly_macro
+      - run: python -m unittest tests.test_score_continuity tests.test_score_continuity_io tests.test_investment tests.test_publish_investment tests.test_macro_context tests.test_macro_inputs tests.test_macro_display tests.test_weekly_macro
       - name: Check capital and domestic liquidity
         run: |
           python -m unittest discover -s tests -p 'test_capital*.py'
@@ -88,6 +94,8 @@ jobs:
           cache: pip
       - run: python -m pip install --disable-pip-version-check -r requirements.txt
       - run: python scripts/build_investment.py
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: python scripts/publish_investment.py --validate-only .investment-output/investment-context.json --context .investment-output/investment-context-v2.json
       - run: python scripts/publish_investment.py .investment-output/investment-context.json --context .investment-output/investment-context-v2.json
         env:

@@ -106,6 +106,8 @@ class MacroContext:
     input_evidence: dict[str, Any] = field(default_factory=dict)
     current_series: dict[str, Any] = field(default_factory=dict)
     formula_version: str = "touzi-macro-v1"
+    continuity: dict[str, Any] = field(default_factory=dict)
+    score_basis: dict[str, Any] | None = None
 
     def to_frame(self) -> pd.DataFrame:
         rows = []
@@ -142,6 +144,9 @@ def build_macro_context(
     proxy: str | None = None,
     as_of: pd.Timestamp | str | None = None,
     input_policy: str = "historical-aligned",
+    previous_continuity=None,
+    legacy=None,
+    continuity_now=None,
 ) -> MacroContext:
     """取宏观数据 → 算 5 条规则 → 合成背景分与目标仓位。"""
     import logging
@@ -156,6 +161,9 @@ def build_macro_context(
     if input_policy not in ("historical-aligned", "upstream-observed-live"):
         raise ValueError("未知宏观输入策略")
     current = input_policy == "upstream-observed-live"
+    from .score_continuity import empty_continuity, public_basis, resolve_component, validate_continuity
+    continuity = empty_continuity()
+    previous = validate_continuity(previous_continuity, as_of=str(as_of_ts.date())) if previous_continuity is not None else None
     domestic_enabled = current and float(cfg.macro_weights.get("domestic", 0)) > 0
     ttls = resolve_ttls(cfg)
     evidence: dict[str, Any] = {}
@@ -212,17 +220,59 @@ def build_macro_context(
         results["fed"] = score_fed(fed_panel, cfg, china_10y=bond_s)
 
     if domestic_enabled:
-        from .data.domestic_liquidity import fetch_policy_operations, fetch_reserve, policy_change, reserve_change
-        from .signals.liquidity import score_domestic
+        from .data.domestic_liquidity import fetch_policy_operations, fetch_reserve, policy_change, reserve_change, policy_raw_records
+        from .signals.liquidity import score_domestic, continued_money_momentum
         values = {}
         for name, fetch, evaluate in (("policy_rate", lambda: fetch_policy_operations(cache, proxy, as_of_ts, evidence.setdefault("cn_policy_rate", {})), policy_change),
                                       ("reserve_ratio", lambda: fetch_reserve(cache, proxy, evidence.setdefault("cn_reserve_ratio", {})), reserve_change)):
             try:
-                values[name] = evaluate(fetch(), as_of_ts)
+                frame = fetch()
+                meta_key = "cn_policy_rate" if name == "policy_rate" else "cn_reserve_ratio"
+                metadata = evidence.get(meta_key, {})
+                if metadata.get("cache_status") != "refreshed" or metadata.get("source_status") != "ok" or metadata.get("time_status") != "ok":
+                    raise ValueError("国内资金本轮来源未成功核验")
+                component_key = "domestic_policy_rate" if name == "policy_rate" else "domestic_reserve_ratio"
+                prior_part = (previous or {}).get("components", {}).get(component_key, {})
+                records = policy_raw_records(frame, prior_part.get("result", {}).get("raw_records")) if name == "policy_rate" else None
+                raw_identity = records if records is not None else frame
+                # 先按今天验证覆盖/真实来源，旧评分时钟不能绕过取数失败。
+                evaluate(frame, as_of_ts)
+                def calculate(day, frame=frame, evaluate=evaluate, records=records):
+                    result = {"part": evaluate(frame, day)}
+                    if records is not None:
+                        result["raw_records"] = records
+                    return result
+                old = None
+                if legacy and legacy.get("context"):
+                    old_part = legacy["context"].get("macro", {}).get("rules", {}).get("domestic", {}).get("detail", {}).get("parts", {}).get(name)
+                    latest_known = pd.to_datetime(frame["date"]).max() if name == "policy_rate" else pd.to_datetime(frame["公布时间"].astype(str).str.replace(r"^(\d{4})年(\d{1,2})月(\d{1,2})日$", r"\1-\2-\3", regex=True), errors="coerce").max()
+                    if old_part and values.get(name) is None and pd.notna(latest_known) and latest_known.date() <= pd.Timestamp(legacy["as_of"]).date():
+                        old = {"as_of": legacy["as_of"], "result": {"part": old_part, **({"raw_records": records} if records is not None else {})}}
+                component = resolve_component(component_key, raw_identity, {"tool_switch": "2026-11-02", "lookback_months": 6},
+                    "domestic-policy-clock-v1" if name == "policy_rate" else "domestic-reserve-clock-v1", str(as_of_ts.date()), calculate,
+                    previous=previous, legacy=old, now=continuity_now)
+                continuity["components"][component_key] = component
+                values[name] = component["result"]["part"]
             except Exception as exc:
                 log.warning("国内资金%s未核验：%s", name, type(exc).__name__)
                 values[name] = {"status": "missing", "score": None, "note": str(exc)}
-        results["domestic"] = score_domestic(aligned.get("money"), values["policy_rate"], values["reserve_ratio"], as_of_ts)
+        money_parts = {}
+        for name in ("m1", "m2"):
+            try:
+                metadata = evidence.get("money", {})
+                healthy = metadata.get("cache_status") == "refreshed" and metadata.get("source_status") == "ok" and metadata.get("time_status") == "ok"
+                old = None
+                if legacy and legacy.get("context"):
+                    part = legacy["context"].get("macro", {}).get("rules", {}).get("domestic", {}).get("detail", {}).get("parts", {}).get(name)
+                    if part:
+                        old = {"as_of": legacy["as_of"], "part": part}
+                component = continued_money_momentum(aligned.get("money"), name+"_yoy", as_of_ts,
+                    previous=previous, legacy=old, now=continuity_now, source_ok=healthy)
+                continuity["components"]["domestic_"+name] = component
+                money_parts[name] = component["result"]["part"]
+            except (ValueError, TypeError, KeyError) as exc:
+                money_parts[name] = {"status": "missing", "score": None, "value": None, "note": str(exc)}
+        results["domestic"] = score_domestic(aligned.get("money"), values["policy_rate"], values["reserve_ratio"], as_of_ts, money_parts=money_parts)
 
     # ---------------- 加权合成：缺失项不按 0 计，而是在可用项之间重新归一 ----------------
     raw_weights = dict(cfg.macro_weights)
@@ -264,6 +314,8 @@ def build_macro_context(
         input_evidence=evidence,
         current_series=aligned if current else {},
         formula_version="touzi-macro-v2-liquidity" if domestic_enabled else "touzi-macro-v1",
+        continuity=continuity if current else {},
+        score_basis=public_basis(continuity) if current else {},
     )
     log.info("宏观背景分 %.1f → 目标仓位 %.0f%%（%s）", macro_score, position * 100, ctx.regime)
     return ctx

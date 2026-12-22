@@ -98,10 +98,11 @@ def build_dividend_input(
     price: float | None,
     div_summary_row: dict[str, Any] | None = None,
     as_of: pd.Timestamp | str | None = None,
+    statistics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """把分红明细 + 股价整理成股息打分的输入。"""
     as_of_ts = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.today()
-    dps_ttm = ttm_dividend_per_share(div_detail, as_of_ts)
+    dps_ttm = float(statistics["dps_ttm"]) if statistics is not None else ttm_dividend_per_share(div_detail, as_of_ts)
     dy = float("nan")
     if price is not None and np.isfinite(price) and price > 0:
         dy = dps_ttm / float(price) * 100.0
@@ -112,10 +113,10 @@ def build_dividend_input(
         "dps_ttm": dps_ttm,
         "price": price,
         "dividend_yield": dy,
-        "consecutive_years": consecutive_dividend_years(div_detail, as_of_ts),
+        "consecutive_years": int(statistics["consecutive_years"]) if statistics is not None else consecutive_dividend_years(div_detail, as_of_ts),
         "dividend_times": row.get("dividend_times"),
         "finance_times": row.get("finance_times"),
-        "dividend_count_detail": int(len(div_detail)) if div_detail is not None else 0,
+        "dividend_count_detail": int(statistics["dividend_count_detail"]) if statistics is not None else int(len(div_detail)) if div_detail is not None else 0,
         # 每 10 股派息，便于人工核对单位换算是否正确
         "dps_ttm_per10": dps_ttm * 10.0,
     }

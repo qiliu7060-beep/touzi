@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("live-scoring.mts", "live-model-validation.mts", "market-calendar.mjs", "financial-coverage.mjs", "pick-financial.mjs", "close-browser.mjs", "close-score-validation.mts", "investment-browser.mjs", "market-environment-browser.mjs", "price-target-code.mjs", "holding-review.mjs", "holding-policy.mjs", "holding-policy-browser.mjs", "data-freshness.mjs")
+FILES = ("live-scoring.mts", "live-model-validation.mts", "market-calendar.mjs", "financial-coverage.mjs", "score-continuity.mjs", "pick-financial.mjs", "close-browser.mjs", "close-score-validation.mts", "investment-browser.mjs", "market-environment-browser.mjs", "price-target-code.mjs", "holding-review.mjs", "holding-policy.mjs", "holding-policy-browser.mjs", "data-freshness.mjs")
 
 
 def main():
@@ -26,6 +26,7 @@ def main():
     else:
         calendar_source.write_text(generated, encoding="utf-8", newline="\n")
     snippet = generated.replace("export ", "") + "\n" + (ROOT / "webapp/lib/financial-coverage.mjs").read_text(encoding="utf-8").replace("export ", "")
+    snippet += "\n" + (ROOT / "webapp/lib/score-continuity.mjs").read_text(encoding="utf-8").replace("export ", "")
     snippet += "\n" + (ROOT / "webapp/lib/pick-financial.mjs").read_text(encoding="utf-8").replace("export ", "")
     snippet += "\n" + (ROOT / "webapp/lib/close-browser.mjs").read_text(encoding="utf-8").replace("export ", "")
     snippet += "\n" + (ROOT / "webapp/lib/investment-browser.mjs").read_text(encoding="utf-8").replace("export ", "")
@@ -35,6 +36,8 @@ def main():
         # 共享模块在独立应用中直接导入；旧页面按相同顺序合入，去掉单行模块导入。
         content = re.sub(r"^import [^\n]+;\n", "", content, flags=re.M).replace("export ", "")
         snippet += "\n" + content
+    # 所有共享模块均可导入纯依据校验器，合入非模块页面时统一去掉单行import。
+    snippet = re.sub(r"^import [^\n]+;\n", "", snippet, flags=re.M)
     block = "  // MARKET_CALENDAR_START (generated)\n" + snippet + "  // MARKET_CALENDAR_END\n"
     for relative in ("scripts/static/app.js", "webapp/public/legacy/app.js"):
         path = ROOT / relative

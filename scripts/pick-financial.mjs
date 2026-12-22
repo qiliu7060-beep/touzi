@@ -1,3 +1,4 @@
+import { scoreBasisText } from './score-continuity.mjs';
 // 独立于评分覆盖率；旧快照不借用合并三表的时间。
 function indicatorStamp(v) {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(v)) return NaN;
@@ -42,7 +43,9 @@ export function qualitySourceHTML(entry) {
       + '<br>取数TTL ' + pickFinancialEscape(Number.isFinite(e.ttl_seconds) ? e.ttl_seconds / 86400 + '天' : '未知')
       + '</td><td>' + pickFinancialEscape(e.disclosed_at || '未知') + '</td></tr>';
   }
-  return html + '</tbody></table></div></details>';
+  return html + '</tbody></table></div>' + (entry?.score_basis?.components?.quality_window
+    ? '<p data-quality-score-basis>'+pickFinancialEscape(scoreBasisText({components:{quality_window:entry.score_basis.components.quality_window}}))
+      +'。质量评分沿用原窗口；当前财务资格、披露覆盖和来源健康仍独立核验。</p>' : '') + '</details>';
 }
 
 // 新字段可选以兼容旧快照；存在时不允许把未知/失败/陈旧伪装为新鲜。

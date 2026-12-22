@@ -1,3 +1,4 @@
+import { validateStockScoreBasis, scoreBasisText } from './score-continuity.mjs';
 // 展示排序只复制索引，不改写不可变快照或分片身份。
 export function sortCloseIndex(index) {
   const actions = ['建仓', '接近建仓', '观望', '回避', '候选', '待核验'];
@@ -224,6 +225,7 @@ export function validateCloseBrowserPayload(payload, now) {
       throw new Error('收盘评分明细未通过核验');
     }
     validateCloseMacroBasis(payload, entry.buy_checks, entry.sell_checks);
+    validateStockScoreBasis(entry, payload.score_date, payload.built_at);
     const item = payload.index.find(value => value.code === code);
     if (entry.total !== item.total || entry.action !== item.action) throw new Error('收盘评分明细与索引不一致');
     validateCapitalAnalysis(entry, item, payload.score_date, payload.built_at);
@@ -442,7 +444,9 @@ export function closeSelectionEvidenceHTML(entry, snapshot) {
     + '；阈值 ' + closeEscape(number(check.threshold)) + (check.note ? '；' + closeEscape(check.note) : '') + '</li>';
   const metrics = entry.financial_analysis && entry.financial_analysis.metrics || {};
   return '<p title="' + closeEscape(snapshot?.macro_basis?.snapshot_id || '') + '">' + closeEscape(closeMacroText(snapshot)) + '</p><p>企业评分：估值 ' + number(entry.valuation) + '；质量 ' + number(entry.quality) + '；分红 ' + number(entry.dividend)
-    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>' + closeSelectionDatesHTML(entry, snapshot) + closeCapitalEvidenceHTML(entry)
+    + '；行业政策 ' + number(entry.policy) + '。沿用发布总分，不重复计分。</p>'
+    + (entry.score_basis ? '<p data-score-basis>'+closeEscape(scoreBasisText(entry.score_basis))+'。当前财务资格与来源健康另行核验，保留评分不表示旧财报在今天合格。</p>' : '')
+    + closeSelectionDatesHTML(entry, snapshot) + closeCapitalEvidenceHTML(entry)
     + '<p>宏观择时门槛（收盘批次 ' + closeEscape(snapshot && snapshot.score_date || '未知') + ' 捕获；' + (snapshot?.macro_basis ? '采用上方冻结宏观批次' : '独立宏观来源版本未提供') + '）：</p><ul>'
     + (checks.filter(check => check.key === 'macro').map(checkHTML).join('') || '<li>宏观门槛未提供，待核验</li>') + '</ul>'
     + '<p>企业买入硬门槛（全部满足；高总分不替代底线）：</p><ul>' + (checks.filter(check => check.key !== 'macro').map(checkHTML).join('') || '<li>条件未提供，待核验</li>')

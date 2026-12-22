@@ -1,3 +1,4 @@
+import { validateScoreBasis, scoreBasisText } from './score-continuity.mjs';
 // 同时用于静态站、云端与确定性金额测试；不读取个人台账。
 export const INVESTMENT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/investment-context.json';
 // 仅格式化展示；原始时间戳继续用于新鲜度、版本校验及悬停提示。
@@ -169,12 +170,14 @@ export function investmentContextProjection(value) {
 }
 // 结构/新鲜度检查可在每次渲染时执行；摘要仅在接受网络版本时检查一次。
 export function inspectInvestmentContext(value, now, calendar) {
-  if (!macroContextKeys(value, ['schema_version','kind','rule_version','formula_version','input_policy','snapshot_id','as_of','built_at','trading_calendar','macro','bond','errors'])
+  if (!macroContextKeys(value, ['schema_version','kind','rule_version','formula_version','input_policy','snapshot_id','as_of','built_at','trading_calendar','macro','bond','errors',...(Object.hasOwn(value || {},'score_basis') ? ['score_basis'] : [])])
       || value.schema_version !== 2 || value.kind !== 'touzi-investment-v2'
       || !['touzi-macro-v1','touzi-macro-v2-liquidity'].includes(value.formula_version) || value.input_policy !== 'upstream-observed-live'
       || !/^[a-f0-9]{64}$/.test(value.snapshot_id || '')) macroContextFail();
   const macro = value.macro;
+  validateScoreBasis(value.score_basis, 'macro', value.as_of, macro?.computed_at);
   const liquidity = value.formula_version === 'touzi-macro-v2-liquidity';
+  if (!liquidity && value.score_basis && Object.keys(value.score_basis.components).length) macroContextFail();
   const modules = liquidity ? [...MACRO_CONTEXT_MODULES,'domestic'] : MACRO_CONTEXT_MODULES;
   if (!macroContextKeys(macro, ['score','position','computed_at','status','regime','weights','rules','inputs','freshness'])
       || macro.freshness !== 'source-checked' || !macroContextText(macro.regime, 100)
@@ -194,6 +197,10 @@ export function inspectInvestmentContext(value, now, calendar) {
     totalWeight += weight; totalScore += rule.score * weight;
   }
   if (Math.abs(totalWeight - 1) > 1e-8 || Math.abs(totalScore - macro.score) > 0.011) macroContextFail();
+  for (const [key, part] of [['domestic_policy_rate','policy_rate'],['domestic_reserve_ratio','reserve_ratio'],['domestic_m1','m1'],['domestic_m2','m2']]) {
+    const basis = value.score_basis?.components[key];
+    if (basis && macro.rules.domestic.detail.parts[part].observation_date > basis.scoring_as_of) macroContextFail();
+  }
   if (!macro.inputs || typeof macro.inputs !== 'object' || Array.isArray(macro.inputs)
       || Object.keys(macro.inputs).length > 16) macroContextFail();
   for (const id of ['pmi_manufacturing','cpi','ppi','gdp','cn_bond_10y']) if (!Object.hasOwn(macro.inputs, id)) macroContextFail();
@@ -396,7 +403,7 @@ export function createMacroEnvironment(doc, options) {
       if (value) item.card.setAttribute('data-macro-snapshot', value.snapshot_id);
     }
     if (detail) {
-      detailStatus.textContent = statusText;
+      detailStatus.textContent = statusText + (value?.score_basis ? '；' + scoreBasisText(value.score_basis) + '。本轮取源核验时间与原评分依据日分别保留。' : '');
       detailSummary.textContent = !value ? '待核验' : macro.score.toFixed(2) + ' / 100 · 目标仓位 ' + (macro.position * 100).toFixed(1) + '% · ' + macro.regime;
       detail.setAttribute('data-macro-status', state.status);
       if (value) detail.setAttribute('data-macro-snapshot', value.snapshot_id);

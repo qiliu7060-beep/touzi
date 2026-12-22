@@ -111,11 +111,16 @@ def fetch_financial_statements(code, cache, ttl_days=1, diagnostic=None, include
     return tables
 
 
-def analyze_financials(tables, industry="", as_of=None, ttl_days=1):
+def analyze_financials(tables, industry="", as_of=None, ttl_days=1, scoring_as_of=None):
     """计算连续五个应披露完整年度；日期截止不因缺年退回更旧窗口。"""
     now = pd.Timestamp(as_of or datetime.now(ZoneInfo("Asia/Shanghai")))
     now = now.tz_localize("Asia/Shanghai") if now.tzinfo is None else now.tz_convert("Asia/Shanghai")
-    end = now.year - (1 if (now.month, now.day) > (4, 30) else 2)
+    scoring = pd.Timestamp(scoring_as_of) if scoring_as_of is not None else now
+    scoring = scoring.tz_localize("Asia/Shanghai") if scoring.tzinfo is None else scoring.tz_convert("Asia/Shanghai")
+    if scoring.date() > now.date():
+        raise ValueError("财务评分基准不能晚于真实核验日")
+    # 评分年度窗口与实际取源健康检查使用不同的时钟。
+    end = scoring.year - (1 if (scoring.month, scoring.day) > (4, 30) else 2)
     window = list(range(end - 4, end + 1))
     frames = {}
     fetched = []

@@ -79,6 +79,32 @@ def validate_folder(folder):
                 for check in entry.get("sell_checks", []):
                     if check.get("key") in ("sell_macro_score", "sell_macro_reduce_score") and check.get("value") != basis["score"]:
                         raise ValueError("收盘卖出宏观分与证据不一致")
+    continuity_path = root / "score-continuity/stock-index-v1.json"
+    if continuity_path.exists():
+        from scripts.score_continuity_io import STOCK_INDEX, load_stock_assets, validate_accepted_times
+        from touzi.score_continuity import public_basis, validate_result_binding
+        index_raw = continuity_path.read_bytes()
+        if len(index_raw) > 1024 * 1024:
+            raise ValueError("续分索引超限")
+        index = json.loads(index_raw)
+        if index["accepted_close"] != manifest["score_date"]:
+            raise ValueError("续分索引与收盘日期不符")
+        def get_state_part(path):
+            data = (root / path).read_bytes()
+            if len(data) > 4 * 1024 * 1024:
+                raise ValueError("续分分片超限")
+            files[path] = data
+            return data
+        states = load_stock_assets(index, get_state_part)
+        for shard in manifest["shards"]:
+            for code, entry in json.loads(files[shard["path"]])["entries"].items():
+                if code not in states or public_basis(states[code]) != entry.get("score_basis"):
+                    raise ValueError("收盘续分状态与公开basis不符")
+                validate_result_binding(states[code], entry)
+                validate_accepted_times(states[code], manifest["built_at"])
+        files[STOCK_INDEX] = index_raw
+    elif any("score_basis" in entry for shard in manifest["shards"] for entry in json.loads(files[shard["path"]])["entries"].values()):
+        raise ValueError("收盘续分缺少权威状态资产")
     return manifest, files
 
 
@@ -126,6 +152,9 @@ def publish(folder, token, request=None):
                     # 日终采用的不可变proof仍同树晋升；当前主页若更晚则不回退其资产。
                     assets.pop("investment-context-v2.json")
                     assets.pop("investment-context.json")
+        if "score-continuity/stock-index-v1.json" in assets:
+            from scripts.score_continuity_io import STOCK_INDEX, assert_publish_base
+            assert_publish_base(api, parent, STOCK_INDEX, json.loads(assets[STOCK_INDEX]))
         elements = []
         for name, data in assets.items():
             blob = api("POST", "/git/blobs", {"content": base64.b64encode(data).decode(), "encoding": "base64"})

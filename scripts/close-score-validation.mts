@@ -1,4 +1,5 @@
 import { validateIndicatorEvidence } from './pick-financial.mjs';
+import { validateStockScoreBasis } from './score-continuity.mjs';
 import { validateCloseMacroBasis, validateCapitalIndex, validateCapitalAnalysis } from './close-browser.mjs';
 import { marketClock, validCalendar } from './market-calendar.mjs';
 
@@ -208,6 +209,7 @@ export function validateClosePart(value: unknown, manifest: CloseManifest, descr
     for (const key of ['pe', 'pb', 'dy']) requireClose(nullableNumber(item[key]));
     requireClose(text(item.industry, 100) && text(item.grade, 10));
     validateCapitalAnalysis(item, row, manifest.score_date, manifest.built_at);
+    validateStockScoreBasis(item, manifest.score_date, manifest.built_at);
     const buyChecks = validateChecks(item.buy_checks, true), sellChecks = validateChecks(item.sell_checks, false);
     validateFinancial(item, built, buyChecks, manifest.plan);
     validateCloseMacroBasis(manifest,buyChecks,sellChecks);

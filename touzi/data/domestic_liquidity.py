@@ -10,6 +10,25 @@ import pandas as pd
 from bs4 import BeautifulSoup
 from ..util import cached_fetch, build_proxies
 
+
+def policy_raw_records(frame, previous=None):
+    """滚动抓取覆盖缩短不算新公告；覆盖内修订/新增仍改变身份。"""
+    from ..score_continuity import input_identity
+    if frame is None or frame.empty:
+        raise ValueError("央行原始公告缺失")
+    records = {}
+    for row in frame.to_dict("records"):
+        day = str(pd.Timestamp(row["date"]).date())
+        tenor = "隔夜" if row["tenor"] == "1天" else row["tenor"]
+        key = day + "|" + str(tenor)
+        digest = input_identity({"date": day, "tenor": tenor, "rate": float(row["rate"]), "source": row.get("source")})
+        if key in records and records[key] != digest:
+            raise ValueError("央行同日同期限原始值冲突")
+        records[key] = digest
+    earliest = min(key[:10] for key in records)
+    # 仅保留本轮完整覆盖之前的已接受行；本轮覆盖内删除会改变身份。
+    return {**{key: value for key, value in (previous or {}).items() if key[:10] < earliest}, **records}
+
 BASE = "https://www.pbc.gov.cn"
 LIST = BASE + "/zhengcehuobisi/125207/125213/125431/125475/index.html"
 

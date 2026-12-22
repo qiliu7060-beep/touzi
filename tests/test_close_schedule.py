@@ -51,6 +51,11 @@ def manifest(day='2026-10-23'):
 
 
 class CloseScheduleTests(unittest.TestCase):
+    def setUp(self):
+        source = patch('scripts.close_batch.read_previous', return_value={'parent_sha':None,'base_asset_sha256':None,'states':{},'legacy':None})
+        source.start()
+        self.addCleanup(source.stop)
+
     def freeze(self, now, quote='2026-10-29 15:05:00', target=date(2026, 10, 29), quotes=None, scheduled=None):
         universe = pd.DataFrame([dict(code=f'{i:06d}', name=f'测试{i}', industry='制造业',
                                      price=10., pe_ttm=10., pb=1.) for i in range(10)])
@@ -66,7 +71,7 @@ class CloseScheduleTests(unittest.TestCase):
                                 ('touzi.data.stock.fetch_realtime_quote', quotes),
                                 ('scripts.close_batch.current_macro_context', None),
                                 ('touzi.util.Cache', None)]:
-                stack.enter_context(patch(name, side_effect=lambda day, now: macro_fixture(day.isoformat()))) if name.endswith('current_macro_context') else stack.enter_context(patch(name, return_value=value))
+                stack.enter_context(patch(name, side_effect=lambda day, now, **_: macro_fixture(day.isoformat()))) if name.endswith('current_macro_context') else stack.enter_context(patch(name, return_value=value))
             result = (prepare_scheduled(folder, *scheduled, now=now, previous={}) if scheduled
                       else prepare(folder, now=now, previous={}, target_day=target))
             context = json.loads((Path(folder) / 'context.json').read_text(encoding='utf-8')) if result['run'] else None
@@ -108,7 +113,7 @@ class CloseScheduleTests(unittest.TestCase):
                    side_effect=[json.dumps(artifact), json.dumps(trusted_run)]), \
              patch('scripts.close_batch.subprocess.run', side_effect=download), \
              patch('scripts.close_batch.bound_http') as source, \
-             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now: macro_fixture(day.isoformat())):
+             patch('scripts.close_batch.current_macro_context', side_effect=lambda day, now, **_: macro_fixture(day.isoformat())):
             root = Path(folder)
             result = prepare_scheduled(root / 'input', '2026-12-15T06:51:00Z',
                                        '23 21 * * 1-5', now=recovery, previous={},
@@ -131,6 +136,13 @@ class CloseScheduleTests(unittest.TestCase):
                 entries[code] = public_entry(sample, load_config(), 50, origin.isoformat())
             atomic_json(root / 'results/batch.json', dict(batch=0, score_date='2026-12-14',
                         entries=entries, failures={codes[-1]: '无报价'}))
+            from touzi.score_continuity import empty_continuity, public_basis
+            for path in (root / 'results').rglob('batch.json'):
+                item=json.loads(path.read_text(encoding='utf8'))
+                item['continuity_parent_sha']=None
+                item['continuity_states']={code:empty_continuity() for code in item['entries']}
+                for entry in item['entries'].values():entry['score_basis']=public_basis(empty_continuity())
+                atomic_json(path,item)
             recovered = assemble(root / 'input', root / 'results', root / 'output', now=recovery)
             self.assertEqual(recovered['quote_at'], origin.isoformat())
             self.assertEqual(recovered['universe']['scored'], 9)
