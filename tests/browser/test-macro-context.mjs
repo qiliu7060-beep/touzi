@@ -255,4 +255,57 @@ await heldController.refresh();
 assert.match(heldDoc.querySelector('[data-macro-live-details]').textContent,/原始数据未变，保持原评分依据/);
 assert.match(heldDoc.querySelector('[data-macro-live-details]').textContent,/评分依据日 2026-11-13/);
 assert.match(heldDoc.querySelector('[data-macro-input="cn_reserve_ratio"]').textContent,/实际获取/);
+async function exerciseReport(create, label, marked = false) {
+  const doc = page('/live/report.html', marked);
+  const historical = doc.getElementById('sec-macro'), original = historical.textContent;
+  let fail = false;
+  const controller = create(doc, {path:doc.location.pathname, calendar, now:()=>initial, crypto:webcrypto,
+    fetch:async()=>{if(fail)throw Error('offline');return Response.json(heldFixture);}});
+  const block = doc.querySelector('[data-report-domestic]');
+  assert.ok(block, label + ':旧报告无需重新生成即可挂载资金区块');
+  assert.match(block.textContent,/国内资金待核验/);
+  await controller.refresh();
+  assert.equal(block.getAttribute('data-macro-snapshot'),heldFixture.snapshot_id);
+  assert.match(block.textContent,new RegExp('当前批次宏观总分 '+heldFixture.macro.score.toFixed(2)));
+  assert.match(block.textContent,/央行政策利率.*国内资金权重30%/);
+  assert.match(block.textContent,/全面准备金率.*国内资金权重20%/);
+  assert.match(block.textContent,/M1增长动能.*国内资金权重25%/);
+  assert.match(block.textContent,/M2增长动能.*国内资金权重25%/);
+  assert.match(block.textContent,/权重 20.0% · 总分贡献/);
+  assert.match(block.textContent,/评分依据日 2026-11-13/);
+  assert.match(block.textContent,/原始数据未变，保持原评分依据/);
+  assert.match(block.textContent,/北向.*不推算净流入，不另计分/);
+  for(const id of ['cn_policy_rate','cn_reserve_ratio','money_m1','money_m2']) {
+    const input=heldFixture.macro.inputs[id];
+    const text=block.querySelector('[data-report-domestic-input="'+id+'"]').textContent;
+    assert.ok(text.includes(input.observation_date));assert.ok(text.includes(input.fetched_at));
+  }
+  const siblings=historical.parentNode.children;
+  assert.equal(siblings[siblings.indexOf(historical)+1],block,'资金明细紧跟宏观区块、先于后续报告内容');
+  assert.equal(historical.textContent,original,'原报告分数与日期保持');
+  controller.render();controller.render();
+  assert.equal(doc.querySelectorAll('[data-report-domestic]').length,1);
+  fail=true;await controller.refresh(true);
+  assert.equal(block.getAttribute('data-macro-status'),'historical');
+  assert.equal(block.getAttribute('data-macro-snapshot'),heldFixture.snapshot_id);
+  assert.match(block.textContent,/更新失败，保留原始日期/);
+  assert.ok(block.textContent.includes(heldFixture.macro.inputs.money_m1.fetched_at));
+  assert.equal(historical.textContent,original);
+  const legacyDoc = page('/live/report.html', marked);
+  const legacy = create(legacyDoc,{path:legacyDoc.location.pathname,calendar,now:()=>initial,crypto:webcrypto,fetch:async()=>Response.json(fixture)});
+  await legacy.refresh();
+  const legacyBlock = legacyDoc.querySelector('[data-report-domestic]');
+  assert.match(legacyBlock.textContent,/该历史公式未覆盖国内资金及M1\/M2计分/);
+  assert.equal(legacyBlock.querySelectorAll('[data-report-domestic-input]').length,0);
+  assert.doesNotMatch(legacyBlock.textContent,/国内资金 0/);
+  create(legacyDoc,{path:legacyDoc.location.pathname,calendar,now:()=>initial,crypto:webcrypto,fetch:async()=>Response.json(fixture)});
+  assert.equal(legacyDoc.querySelectorAll('[data-report-domestic]').length,1,'再次挂载控制器也不能重复插入区块');
+}
+await exerciseReport(api.createMacroEnvironment,'module');
+await exerciseReport(api.createMacroEnvironment,'module marked',true);
+for(const runtime of browserTestRuntimes(import.meta.url)) {
+  const context={module:{exports:{}},window:{__SITE__:{}},TextEncoder,TextDecoder,Response,AbortSignal,crypto:webcrypto};
+  runInNewContext(readFileSync(runtime.file,'utf8'),context);
+  await exerciseReport(context.module.exports.createMacroEnvironment,runtime.cloud?'cloud':'static');
+}
 console.log('Macro v2 digest, per-source freshness, old/new HTML, shared display, input retention, failure/recovery, XSS and dual-runtime contracts passed');

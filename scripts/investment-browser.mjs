@@ -140,6 +140,17 @@ function domesticRuleText(rule) {
     return label+' '+part.score.toFixed(2)+'分（国内资金权重'+(rule.detail.weights[key]*100).toFixed(0)+'%）：'+(part.note || '');
   }).join('；')+'。M1−M2差值与北向参与证据未额外加权。';
 }
+function macroInputText(id, input) {
+  const label = MACRO_CONTEXT_INPUT_LABELS[id];
+  const frequency = id === 'cn_policy_rate' ? '日度操作公告，利率调整按事件' : MACRO_CONTEXT_FREQUENCIES[input.frequency] || '来源未提供';
+  return label[0] + ' · 来源 ' + label[1] + ' · 更新频率 ' + frequency + ' · 观测期 ' + input.observation_date + ' · 值 ' + input.value
+    + ' · 实际获取（来源成功响应） ' + input.fetched_at + ' · 官方披露 ' + (input.release_at || '未知（来源未提供）')
+    + ' · 来源更新时间 ' + (input.source_updated_at || '未知（来源未提供）')
+    + (id === 'policy_rate' ? ' · ^IRX为市场利率代理，并非官方联邦基金利率' : '');
+}
+function macroRuleWeightText(macro, key) {
+  return '权重 ' + (macro.weights[key] * 100).toFixed(1) + '% · 总分贡献 ' + (macro.rules[key].score * macro.weights[key]).toFixed(2);
+}
 
 function macroContextKeys(value, names) {
   return value && !Array.isArray(value) && typeof value === 'object'
@@ -298,7 +309,7 @@ export function createMacroEnvironment(doc, options) {
   const state = { value: null, error: '', loading: false, lastAttempt: null, lastSuccess: null, status: 'waiting' };
   const now = options.now || (() => Date.now());
   const overview = [], rules = new Map(), inputs = new Map();
-  let detail = null, detailStatus = null, detailSummary = null, detailSources = null, forcePending = false;
+  let detail = null, detailStatus = null, detailSummary = null, detailSources = null, report = null, forcePending = false;
   const panel = createInvestmentPanel(doc, { ...options, now,
     context: () => {
       if (!state.value) return { value: null, error: state.error };
@@ -347,6 +358,22 @@ export function createMacroEnvironment(doc, options) {
       }
     }
     const isDataPage = /(?:^|\/)data(?:\.html)?\/?$/.test(path);
+    if (!report && /(?:^|\/)report(?:\.html)?\/?$/.test(path)) {
+      const history = doc.getElementById('sec-macro');
+      if (history?.parentNode) {
+        report = doc.querySelector('[data-report-domestic]');
+        if (!report) {
+          report = macroContextElement(doc, 'section', 'card'); report.setAttribute('data-report-domestic', 'true');
+          report.appendChild(macroContextElement(doc, 'h3', '', '当前宏观总分与国内资金环境'));
+          for (const [key, tag, className] of [['status','p','small muted'],['total','p','big'],['domestic','p','big'],['weight','p','small'],['parts','p','small'],['sources','div','small'],['reference','p','small muted']]) {
+            const node = macroContextElement(doc, tag, className); node.setAttribute('data-report-domestic-' + key, 'true'); report.appendChild(node);
+            if (key === 'status') node.setAttribute('role', 'status');
+          }
+          const siblings = Array.from(history.parentNode.children);
+          history.parentNode.insertBefore(report, siblings[siblings.indexOf(history) + 1] || null);
+        }
+      }
+    }
     if (!detail && (isDataPage || /(?:^|\/)macro(?:\.html)?\/?$/.test(path))) {
       let root = doc.querySelector('[data-macro-current]') || doc.getElementById('sec-macro');
       if (isDataPage) {
@@ -402,6 +429,27 @@ export function createMacroEnvironment(doc, options) {
       item.card.setAttribute('data-macro-status', state.status);
       if (value) item.card.setAttribute('data-macro-snapshot', value.snapshot_id);
     }
+    if (report) {
+      // 当前资金区块位于历史宏观之后、选股之前；不覆盖历史报告的原分数和日期。
+      const text = (key, value) => { report.querySelector('[data-report-domestic-' + key + ']').textContent = value; };
+      const rule = macro?.rules.domestic;
+      report.setAttribute('data-macro-status', state.status);
+      if (value) report.setAttribute('data-macro-snapshot', value.snapshot_id);
+      text('status', statusText + (value?.score_basis ? '；' + scoreBasisText(value.score_basis) : '') + '。上方报告快照保留原日期；此处使用独立宏观已发布批次。');
+      text('total', macro ? '当前批次宏观总分 ' + macro.score.toFixed(2) + ' / 100' : '宏观总分待核验');
+      text('domestic', rule ? '国内资金 ' + rule.score.toFixed(2) + ' / 100' : value ? '该历史公式未覆盖国内资金及M1/M2计分' : '国内资金待核验');
+      text('weight', rule ? macroRuleWeightText(macro, 'domestic') : '');
+      text('parts', rule ? rule.explain + '。' + domesticRuleText(rule) : '');
+      const sources = report.querySelector('[data-report-domestic-sources]');
+      for (const node of Array.from(sources.children)) node.hidden = true;
+      if (rule) for (const [id, input] of Object.entries(macro.inputs)) {
+        if (input.module !== 'domestic') continue;
+        let node = sources.querySelector('[data-report-domestic-input="' + id + '"]');
+        if (!node) { node = macroContextElement(doc, 'p', 'small muted'); node.setAttribute('data-report-domestic-input', id); sources.appendChild(node); }
+        node.hidden = false; node.textContent = macroInputText(id, input);
+      }
+      text('reference', rule ? (rule.detail.reference_note || '') + ' 北向仅作已证实的参与度与披露状态参考，不推算净流入，不另计分。缺失项不补造；无新原始输入时保留原评分依据。' : '等待包含国内资金的完整宏观版本，缺项不按0分计。');
+    }
     if (detail) {
       detailStatus.textContent = statusText + (value?.score_basis ? '；' + scoreBasisText(value.score_basis) + '。本轮取源核验时间与原评分依据日分别保留。' : '');
       detailSummary.textContent = !value ? '待核验' : macro.score.toFixed(2) + ' / 100 · 目标仓位 ' + (macro.position * 100).toFixed(1) + '% · ' + macro.regime;
@@ -411,7 +459,7 @@ export function createMacroEnvironment(doc, options) {
         const rule = macro?.rules[key];
         row.card.hidden = key === 'domestic' && !rule;
         row.score.textContent = rule ? rule.score.toFixed(2) + ' / 100' : '待核验';
-        row.weight.textContent = rule ? '权重 ' + (macro.weights[key] * 100).toFixed(1) + '% · 总分贡献 ' + (rule.score * macro.weights[key]).toFixed(2) : '';
+        row.weight.textContent = rule ? macroRuleWeightText(macro, key) : '';
         row.status.textContent = rule?.state || '等待完整宏观版本';
         row.explain.textContent = (rule?.explain || '') + (key === 'domestic' && rule ? '\n' + domesticRuleText(rule) : '');
       }
@@ -420,12 +468,8 @@ export function createMacroEnvironment(doc, options) {
         let node = inputs.get(id);
         if (!node) { node = macroContextElement(doc, 'p', 'small muted'); node.setAttribute('data-macro-input', id); detailSources.appendChild(node); inputs.set(id, node); }
         node.hidden = false;
-        const label = MACRO_CONTEXT_INPUT_LABELS[id]; node.setAttribute('data-macro-source', input.source);
-        const frequency = id === 'cn_policy_rate' ? '日度操作公告，利率调整按事件' : MACRO_CONTEXT_FREQUENCIES[input.frequency] || '来源未提供';
-        node.textContent = label[0] + ' · 来源 ' + label[1] + ' · 更新频率 ' + frequency + ' · 观测期 ' + input.observation_date + ' · 值 ' + input.value
-          + ' · 实际获取（来源成功响应） ' + input.fetched_at + ' · 官方披露 ' + (input.release_at || '未知（来源未提供）')
-          + ' · 来源更新时间 ' + (input.source_updated_at || '未知（来源未提供）')
-          + (id === 'policy_rate' ? ' · ^IRX为市场利率代理，并非官方联邦基金利率' : '');
+        node.setAttribute('data-macro-source', input.source);
+        node.textContent = macroInputText(id, input);
       }
     }
     panel.render();

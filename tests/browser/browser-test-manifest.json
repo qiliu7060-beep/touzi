@@ -5,7 +5,7 @@
   "test-financial-ui.mjs": "7595f9e44a04b38a802ccad0da1e97306de020908a3d1cad7242eb80f564845a",
   "test-pick-financial.mjs": "f6f54b3dc73ddb0c88a419db03feafcc29073c36b5a6822e1ebcd97a7d17ace4",
   "test-close-browser.mjs": "d9b002d85c4ced467c336157c9b2616517cc9c874a399bce7f6032b15f0fcaad",
-  "test-macro-context.mjs": "02c07720ad0799eacc88438338410a47a33ff74b2474755236301b4dcc8cf052",
+  "test-macro-context.mjs": "63a14e2635b5aa59e4ee18be7084be82713db697e9f70085fcde47977f348328",
   "macro-context-fixture.json": "52f8a3aa3654ac4d3adc17e9f3e2bbe78571a7466f7a2cf7438c13651e976ca9",
   "test-market-environment.mjs": "1b62c9667edbdb601a333cc1c804611a32ffd729696f6a5eca2754add56ad714",
   "market-environment-fixture.json": "b7ea89dfcbbe22b16041afac8f3de08114462590680200b650389a0471c79ba0",
