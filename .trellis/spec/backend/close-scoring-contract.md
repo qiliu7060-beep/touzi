@@ -25,3 +25,13 @@ scripts/close_batch.py的prepare_scheduled保留原始run创建时刻推导的�
 ## 回归门禁
 
 python -m unittest tests.test_close_schedule tests.test_close_batch tests.test_close_snapshot tests.test_holding_decision tests.test_buy_decision tests.test_sell_snapshot；node scripts/check-browser-release.mjs；node tests/test_sell_decision.js；Python标准答案与scripts/static/test_engine.cjs金额对照。覆盖原目标过窗、下一开盘幂等、午休12:05/13:00、前日/未来/错股、缺成本和异步数据到达顺序。上线后必须读回规范源与网站API实际日期和状态，本地测试通过不能代替线上恢复。
+
+## 旧报告动作归档与建仓展示门禁（2026-12-23）
+
+1. **Scope**：报告的`sec-scores`和`sec-track`均属报告生成时历史，进入独立`data-selection-history`折叠区；保留原数字、日期。旧买卖跟踪的标题与说明必须明确“历史参考，不作为当前操作建议”，不能只归档评分表而留旧“需要动手”表在当前区域。
+2. **Signature**：`closeSelectionAction(item, entry, snapshot)`供报告、选股页及全选建仓共用；不改生产者action、排序或阈值。
+3. **Contract**：索引声称建仓仍须当前已接受明细代码/action一致、buy_checks非空且无重复、全部known/hit严格true，并齐备total/quality/pe_percentile/pb_percentile/dividend_yield/pe_abs/graham/macro/debt_equity/capex_to_profit；启用buy_max_rank_pct还须rank。行业豁免沿用生产者已核验的known/hit。缺明细或条件不完整时显示待核验，不能先闪现建仓。
+4. **Failure**：公开来源失败保留原已接受快照及日期并标历史/待核验，不能让旧动作表恢复为当前。重复挂载只留一个当前表，不重复套历史区。仅有sec-track的旧HTML也能归档并挂载当前表。
+5. **Cases**：Good全部门槛通过才建仓；Base仅差一项仍接近建仓，不等于通过；Bad空数组、缺项、重复key或unknown不能被every误判为建仓。
+6. **Tests**：`test-unified-selection.mjs`逐项false/unknown、缺key、重复key、缺明细、可选rank、两页及批量选择一致、旧动作表/仅track/幂等、失败保持历史；双运行时generated块和测试清单同步。必要持仓及卖出回归应通过，发布后私有三表须与基线全字段一致。
+7. **Boundary**：本次修复当前JS数据入口，原始无JS历史HTML不改数或重写；不改个人持仓、固定60日基准、估值理由、费用或卖出规则。错误是把旧表也当当前，正确是当前只有同一CLOSE结果，旧表明确归档。

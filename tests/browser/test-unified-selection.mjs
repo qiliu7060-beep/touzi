@@ -5,7 +5,7 @@ import { webcrypto, createHash } from 'node:crypto';
 import { browserTestRuntimes } from './browser-test-runtime.mjs';
 // 完整Sites工作区与独立Python仓库共用同一份测试。
 const helper = new URL('../lib/close-browser.mjs', import.meta.url);
-const { sortCloseIndex, validateCapitalAnalysis, closeCapitalEvidenceHTML } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
+const { sortCloseIndex, validateCapitalAnalysis, closeCapitalEvidenceHTML, closeSelectionAction, createCloseReportView } = await import(existsSync(helper) ? helper.href : new URL('../../scripts/close-browser.mjs', import.meta.url).href);
 
 const mixed = [
   {code:'000004',action:'观望',total:99}, {code:'000003',action:'建仓',total:50},
@@ -100,7 +100,8 @@ const index = Array.from({ length: 1001 }, (_, offset) => ({ code: String(offset
   action: offset < 20 ? '建仓' : offset < 60 ? '接近建仓' : '观望', total: 90 - offset / 100,
   shard: `close-score-parts/${date}-abcdef-${Math.floor(offset / 100)}.json` }));
 function entry(item) { return { ...item, price: 10, pe: 8, pb: 1, dy: 4, quote_ts: quoteAt,
-  buy_checks: [{ key: 'debt_equity', label: '债务股权比率<0.8', hit: true, known: true, value: .6, threshold: .8 }],
+  buy_checks: [...['total','quality','pe_percentile','pb_percentile','dividend_yield','pe_abs','graham','capex_to_profit'].map(key=>({key,label:key,hit:true,known:true,value:1,threshold:1})),
+    { key: 'debt_equity', label: '债务股权比率<0.8', hit: true, known: true, value: .6, threshold: .8 }],
   sell_snapshot: { exit: [], reduce: [], warn: [], missing: [], missing_warn: [], financial_missing: [], financial_warn: [] }, sell_checks: [],
   financial_capability: true, financial_analysis: { status: 'missing', metrics: {}, years: [], quality: {} } }; }
 const allEntries = Object.fromEntries(index.map(item => [item.code, entry(item)]));
@@ -171,13 +172,17 @@ for (const value of Object.values(allEntries)) {
   value.financial_analysis.metrics={debt_equity:{value:.6,status:'ok'},capex_to_profit:{value:.2,status:'ok'}};
   value.buy_checks.unshift({key:'macro',label:'宏观背景分≥45',known:true,hit:true,value:51,threshold:45});
 }
+allEntries['000022'].buy_checks=allEntries['000022'].buy_checks.filter(check=>!['graham','capex_to_profit'].includes(check.key));
 allEntries['000022'].buy_checks.push({key:'graham',label:'PE×PB≤50',known:true,hit:false,value:90,threshold:50});
 allEntries['000022'].buy_checks.push({key:'capex_to_profit',label:'资本开支<25%',known:false,hit:false,value:.2,threshold:.25,note:'状态missing，不能通过'});
 allEntries['000022'].financial_analysis.metrics.capex_to_profit={value:.2,status:'missing'};
-for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath of ['/report','/live/report.html']) {
+for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath of ['/report','/live/report.html']) for (const marked of [false,true]) {
   const h=harness(target.file);h.context.window.location.pathname=reportPath;
   const main=h.doc.querySelector('main'), historical=main.appendChild(new Element('div',{id:'sec-scores'}));
   historical.innerHTML='<h2>六、当前个股打分（前50名）</h2><table><tr><td>历史旧总分99.99</td></tr></table>';
+  const track=main.appendChild(new Element('div',{id:'sec-track'}));
+  track.innerHTML='<h2>个股买卖决策与跟踪</h2><div class="card"><p>这一节直接回答「<b>现在该买哪只、该卖哪只</b>」。</p><h3>需要动手的（买入候选 / 减仓 / 清仓）</h3><table><tr><td>历史建仓</td><td>2026-10-12</td><td>48.54</td></tr></table></div>';
+  if(marked)for(const section of [historical,track]) {section.setAttribute('data-score-as-of','2026-10-11');section.setAttribute('data-score-built-at','2026-10-11 18:00');}
   const backtest=main.appendChild(new Element('div',{id:'sec-port_bt'}));backtest.textContent='原始历史回测不变';
   assert.equal(await h.api.loadCloseScores(true),true);
   const report=h.doc.getElementById('__close-report'),reportRows=h.doc.getElementById('__close-report-rows').querySelectorAll('tr[data-report-code]');
@@ -193,7 +198,15 @@ for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath
     assert.deepEqual(row.querySelectorAll('[data-selection-check]').map(check=>[check.getAttribute('data-selection-check'),check.textContent]),pickRows[i].querySelectorAll('[data-selection-check]').map(check=>[check.getAttribute('data-selection-check'),check.textContent]));
   });
   const archived=h.doc.querySelector('[data-selection-history]');
-  assert.match(archived.querySelector('summary').textContent,/2026-10-12/);assert.match(archived.textContent,/99.99/);
+  assert.ok(archived.querySelector('summary').textContent.includes(marked?'2026-10-11':'2026-10-12'));assert.match(archived.textContent,/99.99/);
+  const archivedTrack=track.closest('[data-selection-history]');
+  assert.ok(archivedTrack);assert.match(archivedTrack.querySelector('summary').textContent,/历史参考，不作为当前操作建议/);
+  assert.match(track.textContent,/2026-10-12/);assert.match(track.textContent,/48.54/);assert.match(track.textContent,/历史建仓/);
+  assert.doesNotMatch(track.querySelector('h3').textContent,/需要动手/);assert.doesNotMatch(track.textContent,/现在该买哪只/);
+  assert.equal(h.doc.querySelectorAll('[data-selection-history]').length,2);
+  createCloseReportView(h.doc,h.api.closeState,{isReportPage:true,historyDate:'2099-01-01'}).render();
+  assert.equal(h.doc.querySelectorAll('[data-selection-history]').length,2,'重复mount不嵌套归档');
+  assert.equal(h.doc.querySelectorAll('#__close-report').length,1);
   assert.match(report.textContent,/2026-10-23/);assert.doesNotMatch(report.textContent,/99.99/);
   assert.equal(backtest.textContent,'原始历史回测不变');
   const failed=reportRows.find(row=>row.getAttribute('data-report-code')==='000022');
@@ -208,13 +221,16 @@ for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath
   assert.equal(evidence.hasAttribute('open'),true,'选股重绘保留依据节点及展开状态');
   // 模拟首屏明细尚未加载，检查补齐前后的表格重绘都保留展开状态。
   delete h.api.closeState.state.entries[firstCode];h.api.renderCloseSelection();
+  assert.equal(pickRows[0].children[3].textContent,'待核验');
+  assert.equal(h.doc.querySelector('tr[data-report-code="'+firstCode+'"]').children[2].textContent,'待核验','明细未到时不闪现建仓');
   assert.equal(h.doc.querySelector('tr[data-report-code="'+firstCode+'"]').querySelector('details').hasAttribute('open'),true);
   await h.api.closeState.ensure([firstCode]);
   assert.equal(h.doc.querySelector('tr[data-report-code="'+firstCode+'"]').querySelector('details').hasAttribute('open'),true);
   assert.equal(pickRows[0].querySelector('[data-unified-selection-evidence]'),evidence);assert.equal(evidence.hasAttribute('open'),true);
   h.setOffline(true);await h.api.closeState.refresh([]);
   assert.match(h.doc.getElementById('__close-report-state').textContent,/历史参考/);
-  assert.match(archived.querySelector('summary').textContent,/2026-10-12/);
+  assert.ok(archived.querySelector('summary').textContent.includes(marked?'2026-10-11':'2026-10-12'));
+  assert.equal(track.closest('[data-selection-history]'),archivedTrack,'取源失败不复活旧动作表');
   assert.equal(h.doc.getElementById('__close-report-rows').querySelectorAll('tr[data-report-code]').length,50);
   const canonical={...h.manifest,built_at:date+'T18:00:00+08:00',entries:allEntries,plan:{...base.plan,buy_min_macro_score:45},macro_basis:{schema_version:1,input_policy:'upstream-observed-live',snapshot_id:'a'.repeat(64),as_of:date,computed_at:date+'T17:30:00+08:00',score:51},errors:[],status:'ok'};
   assert.equal(h.api.closeState.accept(canonical,true),true);h.api.renderCloseSelection();
@@ -224,5 +240,54 @@ for (const target of browserTestRuntimes(import.meta.url)) for (const reportPath
   assert.throws(()=>h.api.closeState.accept({...canonical,built_at:date+'T18:01:00+08:00',macro_basis:{...canonical.macro_basis,snapshot_id:'b'.repeat(64)}},true),/同日/);
   assert.throws(()=>h.api.closeState.accept({...canonical,macro_basis:{...canonical.macro_basis,score:40}},true),/宏观/);
   assert.throws(()=>h.api.closeState.accept({...canonical,score_date:'2026-10-22'},true));
+  const accepted=h.api.closeState.state.entries[firstCode];
+  // 首屏与排序已在上面完整核对；逐门槛只保留一行，避免重复构造无关的全池DOM。
+  h.api.closeState.state.index=h.api.closeState.state.index.slice(0,1);
+  const gateKeys=['total','quality','pe_percentile','pb_percentile','dividend_yield','pe_abs','graham','macro','debt_equity','capex_to_profit'];
+  const checks=gateKeys.map(key=>({key,label:key,known:true,hit:true,value:1,threshold:1}));
+  const assertAction=expected=>{
+    h.api.renderCloseSelection();
+    assert.equal(pickRows[0].children[3].textContent,expected);
+    assert.equal(h.doc.querySelector('tr[data-report-code="'+firstCode+'"]').children[2].textContent,expected);
+    assert.equal(pickRows[0].querySelector('input.ip'),input);assert.equal(input.value,'9.75');
+    const summary=pickRows[0].querySelector('[data-selection-check-summary]').textContent;
+    if(expected==='待核验')assert.doesNotMatch(summary,/收盘买入条件通过/,'动作待核验时摘要不得声称通过');
+    else assert.match(summary,/收盘买入条件通过/);
+  };
+  for(const key of gateKeys)for(const flags of [{known:true,hit:false},{known:false,hit:false},{known:false,hit:true}]) {
+    h.api.closeState.state.entries[firstCode]={...accepted,buy_checks:checks.map(check=>check.key===key?{...check,...flags}:check)};
+    assertAction('待核验');
+    h.context.window.__pickAll('ready');assert.equal(box.checked,false,'全选建仓不得选取未全部核验的股票');
+  }
+  h.api.closeState.state.entries[firstCode]={...accepted,buy_checks:[]};assertAction('待核验');
+  for(const key of gateKeys) {
+    h.api.closeState.state.entries[firstCode]={...accepted,buy_checks:checks.filter(check=>check.key!==key)};assertAction('待核验');
+    assert.match(pickRows[0].querySelector('[data-selection-check-summary]').textContent,/完整收盘买入条件待核验/);
+  }
+  h.api.closeState.state.entries[firstCode]={...accepted,buy_checks:[...checks,checks[0]]};assertAction('待核验');
+  assert.match(pickRows[0].querySelector('[data-selection-check-summary]').textContent,/完整收盘买入条件待核验/);
+  const rankSnapshot={plan:{buy_max_rank_pct:.1}};
+  assert.equal(closeSelectionAction(index[0],{...accepted,buy_checks:checks},rankSnapshot),'待核验');
+  assert.equal(closeSelectionAction(index[0],{...accepted,buy_checks:[...checks,{key:'rank',known:true,hit:true}]},rankSnapshot),'建仓');
+  const savedSnapshot=h.api.closeState.state.snapshot;
+  h.api.closeState.state.snapshot={...savedSnapshot,plan:{...savedSnapshot.plan,buy_max_rank_pct:.1}};
+  h.api.closeState.state.entries[firstCode]={...accepted,buy_checks:checks};assertAction('待核验');
+  assert.match(pickRows[0].querySelector('[data-selection-check-summary]').textContent,/完整收盘买入条件待核验/);
+  h.api.closeState.state.snapshot=savedSnapshot;
+  delete h.api.closeState.state.entries[firstCode];assertAction('待核验');
+  assert.equal(pickRows[0].querySelector('[data-selection-check-summary]').textContent,'收盘条件明细待加载');
+  h.context.window.__pickAll('ready');assert.equal(box.checked,false);
+  h.api.closeState.state.entries[firstCode]=accepted;assertAction('建仓');
+  h.context.window.__pickAll('ready');assert.equal(box.checked,true);
+  assert.equal(closeSelectionAction(index[0],undefined),'待核验');
   console.log(target.file+' '+reportPath+': shared report/pick scores, conditions, macro capture, original history, inputs and expanded evidence passed');
+}
+// 老页面可能只有动作跟踪区，不能因评分区缺失而漏掉历史归档与当前表。
+for(const target of browserTestRuntimes(import.meta.url)) {
+  const h=harness(target.file);h.context.window.location.pathname='/live/report.html';
+  const track=h.doc.querySelector('main').appendChild(new Element('div',{id:'sec-track'}));
+  track.innerHTML='<h2>买卖决策</h2><h3>需要动手的</h3><p>2026-10-12 48.54</p>';
+  assert.equal(await h.api.loadCloseScores(true),true);
+  assert.ok(track.closest('[data-selection-history]'));assert.ok(h.doc.getElementById('__close-report'));
+  assert.match(track.textContent,/2026-10-12 48.54/);assert.doesNotMatch(track.querySelector('h3').textContent,/需要动手/);
 }

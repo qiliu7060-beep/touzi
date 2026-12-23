@@ -12,7 +12,7 @@
   "test-holding-policy.mjs": "8f6ca0881730a8fd7dafc77baa8777b94aaf246ffb27ec22fe909ec470b26a18",
   "test-holding-policy-browser.mjs": "018701bfb1406e31e856c4d1b822e36be1d5f1748a063bd8852e541b220afe2c",
   "test-holding-policy-integration.mjs": "a6c4ebd1fe2319533c490a51b01740948cec61a5838d6aa814ae75f2135cfb70",
-  "test-unified-selection.mjs": "c0d3308e14dcaad559e2b9025ef67f18741d0d4c9eeecc45e11fa07070a892d1",
+  "test-unified-selection.mjs": "6ae9fc4f4fcd8c88092efc26824b1b39eb16d8686ccd1c2ffe3b7e98fae446bb",
   "test-data-freshness.mjs": "3bd739c65ea7e773fa01302e8dcbbd72462ed1a20c86d3f5dd7febaf99891dbd",
   "test-data-freshness-integration.mjs": "73c9f4874f539dce82eec1bad693a5bb787b80f3f0afd41c494f0f492637c1d5",
   "test-holding-review.mjs": "e6ad0cb1a1dc599c50ffb92f766c2e50f9a32400e0b2ca8e55ca456933276e94",

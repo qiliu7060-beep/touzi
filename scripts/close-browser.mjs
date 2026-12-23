@@ -435,6 +435,19 @@ export function createCloseBrowser(options) {
 }
 
 // 两页共用发布值与门槛；只展示，不重新加权或按舍入数字重判。
+export function closeSelectionAction(item, entry, snapshot) {
+  if (item.action !== '建仓') return item.action;
+  const checks = entry && entry.buy_checks;
+  const required = ['total','quality','pe_percentile','pb_percentile','dividend_yield','pe_abs','graham','macro','debt_equity','capex_to_profit'];
+  if (snapshot?.plan?.buy_max_rank_pct > 0) required.push('rank');
+  // 索引只是排序摘要；完整明细通过既有校验并满足全部适用条件后才能展示建仓。
+  return entry && entry.code === item.code && entry.action === item.action
+    && Array.isArray(checks) && checks.length
+    && checks.every(check => check && typeof check.key === 'string' && check.known === true && check.hit === true)
+    && new Set(checks.map(check => check.key)).size === checks.length
+    && required.every(key => checks.some(check => check.key === key)) ? '建仓' : '待核验';
+}
+
 export function closeSelectionEvidenceHTML(entry, snapshot) {
   if (!entry) return '<p>收盘指标与条件明细待加载</p>';
   const number = value => typeof value === 'number' && Number.isFinite(value) ? String(value) : '未提供';
@@ -468,19 +481,34 @@ export function updateCloseSelectionEvidence(doc, controller) {
 
 export function createCloseReportView(doc, controller, options = {}) {
   let host = null, body = null, ensuring = false, ensured = '';
-  const history = doc.getElementById('sec-scores');
+  const history = doc.getElementById('sec-scores') || doc.getElementById('sec-track');
   if (!history || !options.isReportPage) return { render() {}, visibleCodes: () => [] };
-  // 必须在接纳新CLOSE改写SITE之前捕获原批次，旧报告永不追写新日期。
-  const historicalDate = history.getAttribute('data-score-as-of') || options.historyDate || '未提供';
-  const historicalBuilt = history.getAttribute('data-score-built-at') || options.historyBuilt || '未提供';
-  const archive = doc.createElement('details'), summary = doc.createElement('summary');
-  archive.setAttribute('data-selection-history',''); summary.textContent = '报告生成时评分（历史快照） · ' + historicalDate + ' · 生成 ' + historicalBuilt;
-  history.parentNode.insertBefore(archive, history); archive.appendChild(summary); archive.appendChild(history);
-  const oldHeading = history.querySelector('h2'); if (oldHeading) oldHeading.textContent = '报告生成时企业评分（历史快照）';
-  host = doc.createElement('section'); host.id = '__close-report'; host.className = 'card'; archive.parentNode.insertBefore(host, archive);
-  host.innerHTML = '<h2>当前统一选股结果（前50名）</h2><p id="__close-report-state"></p>'
-    + '<p class="small">与勾选选股共用同一收盘评分及默认顺序。宏观负责择时门槛，企业分不再叠加宏观分；指标共用，风险底线保留。历史回测与下载仍保留原始日期。</p>'
-    + '<div class="scroll"><table><thead><tr><th>代码</th><th>名称</th><th>收盘建议</th><th>总分</th><th>收盘价</th><th>收盘PE</th><th>收盘PB</th><th>收盘股息率%</th><th>估值分</th><th>质量分</th><th>分红分</th><th>行业政策分</th><th>统一条件与依据</th></tr></thead><tbody id="__close-report-rows"></tbody></table></div>';
+  for (const id of ['sec-scores','sec-track']) {
+    const section = doc.getElementById(id); if (!section || section.closest('[data-selection-history]')) continue;
+    // 必须在接纳新CLOSE改写SITE之前捕获原批次，旧报告永不追写新日期。
+    const historicalDate = section.getAttribute('data-score-as-of') || options.historyDate || '未提供';
+    const historicalBuilt = section.getAttribute('data-score-built-at') || options.historyBuilt || '未提供';
+    const archive = doc.createElement('details'), summary = doc.createElement('summary');
+    archive.setAttribute('data-selection-history', id);
+    summary.textContent = (id === 'sec-track' ? '报告生成时买卖跟踪（历史参考，不作为当前操作建议）' : '报告生成时评分（历史快照）') + ' · ' + historicalDate + ' · 生成 ' + historicalBuilt;
+    section.parentNode.insertBefore(archive, section); archive.appendChild(summary); archive.appendChild(section);
+    const oldHeading = section.querySelector('h2');
+    if (oldHeading) oldHeading.textContent = id === 'sec-track' ? '报告生成时买卖跟踪（历史参考，不作为当前操作建议）' : '报告生成时企业评分（历史快照）';
+    if (id === 'sec-track') for (const heading of Array.from(section.querySelectorAll('h3'))) {
+      heading.textContent = '历史快照 · ' + heading.textContent.replace('需要动手的', '当时动作分类');
+    }
+    if (id === 'sec-track') for (const paragraph of Array.from(section.querySelectorAll('p'))) {
+      if (paragraph.textContent.includes('这一节直接回答')) paragraph.textContent = '以下动作是报告生成时的历史记录，不作为当前买入或卖出建议。当前公开选股见统一收盘结果；个人持仓与卖出规则以我的持仓为准。';
+    }
+  }
+  host = doc.getElementById('__close-report');
+  if (!host) {
+    const archive = history.closest('[data-selection-history]');
+    host = doc.createElement('section'); host.id = '__close-report'; host.className = 'card'; archive.parentNode.insertBefore(host, archive);
+    host.innerHTML = '<h2>当前统一选股结果（前50名）</h2><p id="__close-report-state"></p>'
+      + '<p class="small">与勾选选股共用同一收盘评分及默认顺序。宏观负责择时门槛，企业分不再叠加宏观分；指标共用，风险底线保留。历史回测与下载仍保留原始日期。</p>'
+      + '<div class="scroll"><table><thead><tr><th>代码</th><th>名称</th><th>收盘建议</th><th>总分</th><th>收盘价</th><th>收盘PE</th><th>收盘PB</th><th>收盘股息率%</th><th>估值分</th><th>质量分</th><th>分红分</th><th>行业政策分</th><th>统一条件与依据</th></tr></thead><tbody id="__close-report-rows"></tbody></table></div>';
+  }
   body = doc.getElementById('__close-report-rows');
   function visibleCodes() { return controller.state.index.slice(0,50).map(item => item.code); }
   function render() {
@@ -491,7 +519,7 @@ export function createCloseReportView(doc, controller, options = {}) {
       : '当前统一评分尚未可用：' + (state.error || availability.message || '等待合格收盘发布');
     const html = state.index.slice(0,50).map(item => {
       const entry = state.entries[item.code], number = x => typeof x === 'number' ? x.toFixed(2) : '—';
-      return '<tr data-report-code="' + closeEscape(item.code) + '"><td>' + closeEscape(item.code) + '</td><td>' + closeEscape(item.name) + '</td><td>' + closeEscape(item.action) + '</td>'
+      return '<tr data-report-code="' + closeEscape(item.code) + '"><td>' + closeEscape(item.code) + '</td><td>' + closeEscape(item.name) + '</td><td>' + closeEscape(closeSelectionAction(item, entry, snapshot)) + '</td>'
         + '<td data-selection-total="' + closeEscape(item.code) + '">' + number(item.total) + '</td>'
         + ['price','pe','pb','dy'].map(key => '<td data-selection-field="' + key + '">' + (entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : '—') + '</td>').join('')
         + ['valuation','quality','dividend','policy'].map(key => '<td>' + number(entry && entry[key]) + '</td>').join('')
@@ -607,8 +635,9 @@ export function createCloseSelectionView(doc, controller, options) {
       row.setAttribute('data-name', item.name); cells[2].textContent = item.name;
       cells[3].textContent = '';
       const actionPill = doc.createElement('span');
-      actionPill.className = 'pill ' + ({'建仓':'great','接近建仓':'mid','观望':'weak','回避':'bad','候选':'mid','待核验':'mid'}[item.action] || 'mid');
-      actionPill.textContent = item.action; cells[3].appendChild(actionPill);
+      const action = closeSelectionAction(item, entry, snapshot);
+      actionPill.className = 'pill ' + ({'建仓':'great','接近建仓':'mid','观望':'weak','回避':'bad','候选':'mid','待核验':'mid'}[action] || 'mid');
+      actionPill.textContent = action; cells[3].appendChild(actionPill);
       cells[4].className = 'close-total'; cells[4].setAttribute('style', 'font-size:18px;font-weight:700;min-width:240px;width:260px;white-space:normal');
       [['total',4],['price',5],['pe',6],['pb',7],['dy',8]].forEach(([key, column]) => { cells[column].textContent = entry && typeof entry[key] === 'number' ? entry[key].toFixed(key === 'price' ? 3 : 2) : key === 'total' && typeof item.total === 'number' ? item.total.toFixed(2) : '—'; });
       cells[4].title = '固定收盘评分 · ' + (snapshot && snapshot.score_date || '未知日期');
@@ -617,7 +646,8 @@ export function createCloseSelectionView(doc, controller, options) {
       const checks = entry && entry.buy_checks || [];
       let checkSummary = cells[11].querySelector('[data-selection-check-summary]');
       if (!checkSummary) { checkSummary = doc.createElement('span'); checkSummary.setAttribute('data-selection-check-summary', ''); cells[11].insertBefore(checkSummary, cells[11].firstChild); }
-      checkSummary.textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；') || '收盘买入条件通过（含适用财务条件）' : '收盘条件明细待加载';
+      checkSummary.textContent = checks.length ? checks.filter(check => !check.known || !check.hit).map(check => check.label + (check.note ? '（' + check.note + '）' : '')).join('；')
+        || (item.action === '建仓' && action !== '建仓' ? '完整收盘买入条件待核验' : '收盘买入条件通过（含适用财务条件）') : '收盘条件明细待加载';
       row.className = row.querySelector('input[type=checkbox]').checked ? 'picked' : '';
     });
     doc.getElementById('__close-page-state').textContent = matches.length ? '共 ' + matches.length + '只，资金完整评估 ' + matches.filter(item => item.capital_status === 'ok').length + '只；第 ' + state.page + '/' + Math.ceil(matches.length / state.pageSize) + '页（每页' + state.pageSize + '只）' + (state.status === 'delayed' ? ' · ' + controller.availability().message : '') : state.error || (snapshot ? '没有匹配股票。' : '正在等待合格收盘评分。');
@@ -643,7 +673,7 @@ export function createCloseSelectionView(doc, controller, options) {
     } else rows.forEach((row, code) => {
       if (!controller.viewCodes().includes(code)) return;
       const item = state.index.find(value => value.code === code);
-      row.querySelector('input[type=checkbox]').checked = item.action === (which === 'ready' ? '建仓' : '接近建仓'); controller.remember(row);
+      row.querySelector('input[type=checkbox]').checked = closeSelectionAction(item, state.entries[code], state.snapshot) === (which === 'ready' ? '建仓' : '接近建仓'); controller.remember(row);
     });
     render();
   }
