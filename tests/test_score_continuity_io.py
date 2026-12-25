@@ -20,9 +20,9 @@ class ContinuityIOTests(unittest.TestCase):
         states={'000538':state()}
         assets=stock_assets(states,DAY,dict(parent_sha=None,base_asset_sha256=None))
         part_path='close-score-parts/2026-11-16-'+('a'*16)+'-000.json'
-        part=encoded({'entries':{'000538':{'code':'000538','note':'x'*1100000}}})
+        part=encoded({'schema_version':1,'kind':'touzi-close-part-v1','score_date':DAY,'entries':{'000538':{'code':'000538','policy':70,'quality':82,'score_basis':public_basis(states['000538']),'note':'x'*1100000}}})
         assets[part_path]=part
-        assets['close-scores.json']=encoded({'score_date':DAY,'quote_at':DAY+'T16:15:00+08:00','built_at':NOW.isoformat(),'universe':{'market_total':1,'eligible_total':1,'excluded':0,'attempted':1,'scored':1,'failed':0},'index':[{'code':'000538'}],'shards':[{'path':part_path,'sha256':digest(part),'codes':['000538']}]})
+        assets['close-scores.json']=encoded({'schema_version':1,'kind':'touzi-close-v1','score_date':DAY,'quote_at':DAY+'T16:15:00+08:00','built_at':NOW.isoformat(),'universe':{'market_total':1,'eligible_total':1,'excluded':0,'attempted':1,'scored':1,'failed':0},'index':[{'code':'000538','shard':part_path}],'shards':[{'path':part_path,'sha256':digest(part),'codes':['000538']}]})
         self.assertGreater(len(part),1024*1024)
         seen=[]
         def request(req,timeout):
@@ -35,8 +35,74 @@ class ContinuityIOTests(unittest.TestCase):
         previous=read_previous('stock',request)
         self.assertEqual(previous['parent_sha'],PARENT);self.assertEqual(previous['states'],states)
         self.assertEqual(previous['base_asset_sha256'],digest(assets[STOCK_INDEX]))
+        self.assertEqual(previous['legacy']['entries'],{'000538':{'quality':82}})
         self.assertEqual(sum('api.github.com' in u for u in seen),1)
         self.assertFalse(any('/contents/' in u for u in seen))
+
+    def test_production_scale_legacy_migration_streams_and_compacts(self):
+        # 3,289 entries / 33 shards, like the failed real run. No network;
+        # create each large shard on demand so the fixture itself is bounded.
+        codes=[f'{i:06d}' for i in range(1,3290)]
+        paths={};shards=[];index=[];total=0
+        def content(chunk):
+            return encoded(dict(schema_version=1,kind='touzi-close-part-v1',score_date=DAY,
+                entries={c:dict(code=c,name=c,action='观察',total=65,policy=70,industry='食品饮料',
+                    quality=82,financial_detail='x'*36600) for c in chunk}))
+        for offset in range(0,len(codes),100):
+            chunk=codes[offset:offset+100];raw=content(chunk);total+=len(raw)
+            path=f'close-score-parts/{DAY}-{digest(raw)[:16]}-{offset//100:03d}.json'
+            paths[path]=chunk
+            shards.append(dict(path=path,sha256=digest(raw),codes=chunk))
+            index.extend(dict(code=c,name=c,action='观察',total=65,shard=path) for c in chunk)
+            self.assertLess(len(raw),4*1024*1024)
+        self.assertGreater(total,114*1024*1024)
+        manifest=dict(schema_version=1,kind='touzi-close-v1',score_date=DAY,
+            quote_at=DAY+'T16:15:00+08:00',built_at=NOW.isoformat(),
+            universe=dict(market_total=len(codes),eligible_total=len(codes),excluded=0,
+                attempted=len(codes),scored=len(codes),failed=0),index=index,shards=shards)
+        def network(value,override=None):
+            visited=[]
+            def request(req,timeout):
+                if '/git/ref/' in req.full_url:return io.BytesIO(encoded({'object':{'sha':PARENT}}))
+                self.assertIn('/'+PARENT+'/',req.full_url)
+                path=req.full_url.split('/'+PARENT+'/',1)[1]
+                if path=='close-scores.json':return io.BytesIO(encoded(value))
+                if path in paths:
+                    visited.append(path)
+                    return io.BytesIO(override(path) if override else content(paths[path]))
+                raise urllib.error.HTTPError(req.full_url,404,'missing',{},None)
+            return request,visited
+        request,visited=network(manifest)
+        previous=read_previous('stock',request)
+        self.assertEqual(visited,list(paths))
+        self.assertEqual(set(previous['legacy']['entries']),set(codes))
+        self.assertEqual(previous['legacy']['entries'][codes[0]],dict(policy=70,industry='食品饮料',quality=82))
+        self.assertLess(len(encoded(previous)),512*1024)
+        # Invalid descriptors fail before downloading anything; corrupt content
+        # fails closed instead of silently dropping or accepting prior evidence.
+        for mutation in ('duplicate','too_many','coverage','wrong_index'):
+            broken=deepcopy(manifest)
+            if mutation=='duplicate':broken['shards'].append(broken['shards'][0])
+            elif mutation=='too_many':broken['shards']*=4
+            elif mutation=='coverage':broken['shards'].pop()
+            else:broken['index'][0]['shard']='wrong'
+            bad,seen=network(broken)
+            with self.assertRaises(ValueError):read_previous('stock',bad)
+            self.assertEqual(seen,[])
+        for payload in (b'x'*(4*1024*1024+1),b'{}'):
+            bad,_=network(manifest,lambda _:payload)
+            with self.assertRaises(ValueError):read_previous('stock',bad)
+
+    def test_missing_public_basis_rejected_even_with_valid_hash(self):
+        from scripts.score_continuity_io import load_legacy_stock_evidence
+        c='000538';name=f'close-score-parts/{DAY}-'+('a'*16)+'-000.json'
+        raw=encoded(dict(schema_version=1,kind='touzi-close-part-v1',score_date=DAY,
+            entries={c:dict(code=c,policy=70)}))
+        manifest=dict(schema_version=1,kind='touzi-close-v1',score_date=DAY,quote_at=DAY+'T16:15:00+08:00',
+            built_at=NOW.isoformat(),universe=dict(market_total=1,eligible_total=1,excluded=0,attempted=1,scored=1,failed=0),
+            index=[dict(code=c,shard=name)],shards=[dict(path=name,codes=[c],sha256=digest(raw))])
+        with self.assertRaisesRegex(ValueError,'权威状态'):
+            load_legacy_stock_evidence(manifest,lambda _:raw,{c:state()},require_basis=True)
 
     def test_absent_seed_is_distinct_from_existing_corruption(self):
         def network(body):

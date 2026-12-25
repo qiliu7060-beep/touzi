@@ -9,12 +9,17 @@ import re
 import urllib.error
 import urllib.request
 from touzi.score_continuity import validate_continuity, public_basis, validate_result_binding
+from touzi.close_snapshot import MAX_CODES, MAX_PART_BYTES, MAX_MANIFEST_BYTES, validate_counts, validate_close_time
+from touzi.macro_context import MAX_CONTEXT_BYTES
 
 REPO='qiliu7060-beep/touzi'
 MACRO='score-continuity/macro-v1.json'
 STOCK_INDEX='score-continuity/stock-index-v1.json'
 SHA=re.compile(r'^[a-f0-9]{40}$')
 CODE=re.compile(r'^\d{6}$')
+SHARD_CODES=100  # 与收盘及续分写端一致
+MAX_SHARDS=(MAX_CODES+SHARD_CODES-1)//SHARD_CODES
+MAX_STOCK_INDEX_BYTES=1024*1024
 
 
 def encoded(value):
@@ -44,26 +49,25 @@ def read_previous(kind, request=None):
     if ref is None:return {'parent_sha':None,'base_asset_sha256':None,'states':{},'legacy':None}
     parent=ref['object']['sha']
     if not SHA.fullmatch(parent):raise ValueError('续分基准提交无效')
-    total=0
-    def get(path,missing=False):
-        nonlocal total
+    # 不用跨资产共享的累计字节上限：有效收盘包最多 MAX_SHARDS 个
+    # MAX_PART_BYTES 分片，续分包有独立同样的分片预算；每次只处理一个旧证据分片。
+    def get(path,missing=False,*,max_bytes=MAX_PART_BYTES):
         req=urllib.request.Request('https://raw.githubusercontent.com/'+REPO+'/'+parent+'/'+path,headers={'User-Agent':'touzi-score-continuity'})
         try:
             with (request or urllib.request.urlopen)(req,timeout=20) as response:
-                raw=response.read(4*1024*1024+1)
+                raw=response.read(max_bytes+1)
         except urllib.error.HTTPError as error:
             if missing and error.code==404:return None
             raise RuntimeError('固定提交续分资产读取失败：HTTP '+str(error.code)) from None
-        total+=len(raw)
-        if len(raw)>4*1024*1024 or total>64*1024*1024:raise ValueError('续分基准资产超限')
+        if len(raw)>max_bytes:raise ValueError(f'续分基准资产超限：{path}（单资产上限 {max_bytes} 字节）')
         return raw
     path=MACRO if kind=='macro' else STOCK_INDEX
-    raw=get(path,True)
+    raw=get(path,True,max_bytes=MAX_PART_BYTES if kind=='macro' else MAX_STOCK_INDEX_BYTES)
     result={'parent_sha':parent,'base_asset_sha256':digest(raw) if raw is not None else None,'states':{},'legacy':None}
     if kind=='macro':
         if raw is not None:
             asset=json.loads(raw);validate_macro_asset(asset);result['state']=asset['state']
-        legacy=get('investment-context-v2.json',True)
+        legacy=get('investment-context-v2.json',True,max_bytes=MAX_CONTEXT_BYTES)
         if legacy is not None:
             value=json.loads(legacy)
             if raw is not None:
@@ -75,7 +79,7 @@ def read_previous(kind, request=None):
             result['legacy']={'as_of':value['as_of'],'context':value}
         elif raw is not None:raise ValueError('宏观权威状态缺少已发布版本')
     else:
-        macro_context=get('investment-context-v2.json',True)
+        macro_context=get('investment-context-v2.json',True,max_bytes=MAX_CONTEXT_BYTES)
         if macro_context is not None:
             context=json.loads(macro_context)
             if 'score_basis' in context:
@@ -87,30 +91,83 @@ def read_previous(kind, request=None):
                 validate_accepted_times(macro['state'],context['built_at'])
         if raw is not None:
             index=json.loads(raw);result['states']=load_stock_assets(index,get)
-        previous=get('close-scores.json',True)
+        previous=get('close-scores.json',True,max_bytes=MAX_MANIFEST_BYTES)
         if previous is not None:
-            manifest=json.loads(previous);entries={}
-            for shard in manifest.get('shards',[]):
-                name=shard['path']
-                if not re.fullmatch(r'close-score-parts/\d{4}-\d{2}-\d{2}-[a-f0-9]{16}-\d{3}\.json',name):raise ValueError('旧收盘证据路径非法')
-                content=get(name)
-                if digest(content)!=shard['sha256']:raise ValueError('旧收盘证据摘要不符')
-                part=json.loads(content)['entries']
-                if set(part)!=set(shard['codes']) or set(part)&set(entries):raise ValueError('旧收盘证据覆盖不符')
-                entries.update(part)
-            from touzi.close_snapshot import validate_counts, validate_close_time
-            validate_close_time(manifest['score_date'],manifest['quote_at'],manifest['built_at'])
-            validate_counts(manifest['universe'],len(manifest['index']))
-            if set(entries)!={item['code'] for item in manifest['index']}:
-                raise ValueError('旧收盘证据全池代码不符')
-            for code,entry in entries.items():
-                if 'score_basis' in entry:
-                    if code not in result['states'] or public_basis(result['states'][code])!=entry['score_basis']:
-                        raise ValueError('旧收盘basis缺少匹配权威状态')
-                    validate_result_binding(result['states'][code],entry)
-                    validate_accepted_times(result['states'][code],manifest['built_at'])
-            result['legacy']={'as_of':manifest['score_date'],'entries':entries}
+            manifest=json.loads(previous)
+            if raw is not None and index['accepted_close']!=manifest.get('score_date'):
+                raise ValueError('旧收盘续分索引与收盘日期不符')
+            result['legacy']=load_legacy_stock_evidence(manifest,get,result['states'],require_basis=raw is not None)
+        elif raw is not None:raise ValueError('个股权威状态缺少已发布版本')
     return result
+
+
+def checked_shards(shards, path_pattern):
+    """先验证分片清单与最大请求数量，再允许读取分片。"""
+    if not isinstance(shards,list) or len(shards)>MAX_SHARDS:
+        raise ValueError('续分分片数量超限')
+    paths=set();codes=set()
+    for shard in shards:
+        if not isinstance(shard,dict) or not isinstance(shard.get('path'),str) or not re.fullmatch(path_pattern,shard['path']) or shard['path'] in paths:
+            raise ValueError('续分分片路径非法或重复')
+        if not isinstance(shard.get('sha256'),str) or not re.fullmatch(r'[a-f0-9]{64}',shard['sha256']):
+            raise ValueError('续分分片摘要无效')
+        rows=shard.get('codes')
+        if not isinstance(rows,list) or not 0<len(rows)<=SHARD_CODES or any(not isinstance(c,str) or not CODE.fullmatch(c) for c in rows) or len(set(rows))!=len(rows) or codes.intersection(rows):
+            raise ValueError('续分分片代码覆盖不符')
+        paths.add(shard['path']);codes.update(rows)
+    if len(codes)>MAX_CODES:raise ValueError('续分分片代码数量超限')
+    return codes
+
+
+def load_legacy_stock_evidence(manifest,get,states,*,require_basis=False):
+    """逐片核验已发布证据；只保留 score_one 迁移使用的三个字段。
+
+    旧公开条目的完整财务报表、解释、检查明细不能作为续分状态跨 runner
+    反复传输。权威状态单独保存；无对应分项时才使用旧分数进行可复现迁移。
+    """
+    if not isinstance(manifest,dict) or manifest.get('schema_version')!=1 or manifest.get('kind')!='touzi-close-v1':
+        raise ValueError('旧收盘证据版本不符')
+    validate_close_time(manifest['score_date'],manifest['quote_at'],manifest['built_at'])
+    validate_counts(manifest['universe'],len(manifest['index']))
+    by_code={item['code']:item for item in manifest['index']}
+    if len(by_code)!=len(manifest['index']) or any(not isinstance(c,str) or not CODE.fullmatch(c) for c in by_code):
+        raise ValueError('旧收盘证据全池代码不符')
+    shards=manifest.get('shards')
+    if checked_shards(shards,r'close-score-parts/\d{4}-\d{2}-\d{2}-[a-f0-9]{16}-\d{3}\.json')!=set(by_code):
+        raise ValueError('旧收盘证据全池代码不符')
+    legacy={}
+    for shard in shards:
+        name=shard['path']
+        if any(by_code[code].get('shard')!=name for code in shard['codes']):
+            raise ValueError('旧收盘证据分片与索引不一致')
+        content=get(name)
+        if len(content)>MAX_PART_BYTES or digest(content)!=shard['sha256']:
+            raise ValueError('旧收盘证据大小或摘要不符')
+        part=json.loads(content)
+        if not isinstance(part,dict) or part.get('schema_version')!=1 or part.get('kind')!='touzi-close-part-v1' or part.get('score_date')!=manifest['score_date']:
+            raise ValueError('旧收盘证据分片版本或日期不符')
+        entries=part.get('entries')
+        if not isinstance(entries,dict) or set(entries)!=set(shard['codes']):
+            raise ValueError('旧收盘证据覆盖不符')
+        for code,entry in entries.items():
+            item=by_code[code]
+            if not isinstance(entry,dict) or entry.get('code')!=code or any(entry.get(k)!=item.get(k) for k in ('name','action','total')):
+                raise ValueError('旧收盘证据分片与索引不一致')
+            if require_basis or 'score_basis' in entry:
+                if code not in states or public_basis(states[code])!=entry.get('score_basis'):
+                    raise ValueError('旧收盘basis缺少匹配权威状态')
+                validate_result_binding(states[code],entry)
+                validate_accepted_times(states[code],manifest['built_at'])
+            components=states.get(code,{}).get('components',{})
+            migration={}
+            if 'quality_window' not in components and entry.get('quality') is not None:
+                migration['quality']=entry['quality']
+            if 'policy' not in components and entry.get('policy') is not None:
+                migration.update(policy=entry['policy'],industry=entry.get('industry'))
+            if migration:legacy[code]=migration
+        # 不累计 full entries，释放本分片对象再读取下一片。
+        del entries,part,content,entry
+    return {'as_of':manifest['score_date'],'entries':legacy}
 
 
 def validate_lineage(asset):
@@ -149,18 +206,18 @@ def load_stock_assets(index,get):
     if not isinstance(index,dict) or set(index)!={'schema_version','kind','accepted_close','parent_sha','base_asset_sha256','shards'}:
         raise ValueError('个股续分索引字段无效')
     validate_lineage(index)
-    if index.get('schema_version')!=1 or index.get('kind')!='touzi-stock-continuity-index-v1' or len(index.get('shards',[]))>100:raise ValueError('个股续分索引版本或数量无效')
-    states={};paths=set()
+    if index.get('schema_version')!=1 or index.get('kind')!='touzi-stock-continuity-index-v1':raise ValueError('个股续分索引版本无效')
+    checked_shards(index['shards'],r'score-continuity/stock-v1-\d{3}\.json')
+    states={}
     for shard in index['shards']:
         path=shard['path']
-        if not re.fullmatch(r'score-continuity/stock-v1-\d{3}\.json',path) or path in paths:raise ValueError('个股续分分片路径无效')
-        paths.add(path);raw=get(path)
-        if digest(raw)!=shard['sha256']:raise ValueError('个股续分分片摘要不符')
+        raw=get(path)
+        if len(raw)>MAX_PART_BYTES or digest(raw)!=shard['sha256']:raise ValueError('个股续分分片大小或摘要不符')
         part=json.loads(raw)
         if not isinstance(part,dict) or set(part)!={'schema_version','kind','accepted_close','states'}:raise ValueError('个股续分分片字段无效')
         if part.get('schema_version')!=1 or part.get('kind')!='touzi-stock-continuity-part-v1' or part.get('accepted_close')!=index['accepted_close']:raise ValueError('个股续分分片版本或日期不符')
         rows=part['states']
-        if not rows or len(rows)>100 or set(rows)!=set(shard['codes']) or len(shard['codes'])!=len(rows) or set(rows)&set(states):raise ValueError('个股续分覆盖不符')
+        if not rows or len(rows)>SHARD_CODES or set(rows)!=set(shard['codes']) or len(shard['codes'])!=len(rows) or set(rows)&set(states):raise ValueError('个股续分覆盖不符')
         for code,state in rows.items():
             if not CODE.fullmatch(code):raise ValueError('个股续分代码非法')
             validate_continuity(state,as_of=index['accepted_close'])
@@ -171,12 +228,13 @@ def load_stock_assets(index,get):
 
 def stock_assets(states,day,previous):
     files={};shards=[];codes=sorted(states)
-    for offset in range(0,len(codes),100):
-        chunk=codes[offset:offset+100];path=f'score-continuity/stock-v1-{offset//100:03d}.json'
+    for offset in range(0,len(codes),SHARD_CODES):
+        chunk=codes[offset:offset+SHARD_CODES];path=f'score-continuity/stock-v1-{offset//SHARD_CODES:03d}.json'
         raw=encoded(dict(schema_version=1,kind='touzi-stock-continuity-part-v1',accepted_close=day,states={c:states[c] for c in chunk}))
         files[path]=raw;shards.append(dict(path=path,sha256=digest(raw),codes=chunk))
     index=dict(schema_version=1,kind='touzi-stock-continuity-index-v1',accepted_close=day,parent_sha=previous['parent_sha'],base_asset_sha256=previous['base_asset_sha256'],shards=shards)
     files[STOCK_INDEX]=encoded(index)
+    if len(files[STOCK_INDEX])>MAX_STOCK_INDEX_BYTES:raise ValueError('续分索引超限')
     load_stock_assets(index,lambda p:files[p])
     return files
 
