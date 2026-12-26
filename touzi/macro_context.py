@@ -9,7 +9,7 @@ import math
 import re
 import struct
 
-from .market_calendar import CALENDAR, TZ, trading_day, adjacent_day
+from .market_calendar import CALENDAR, TZ, trading_day, adjacent_day, valid_calendar
 
 MAX_CONTEXT_BYTES = 65536
 MACRO_KEYS = ("pmi", "ppi", "fed", "cpi", "gdp")
@@ -86,7 +86,7 @@ def validate_v1(raw, now=None, freshness=True):
     allowed = {"schema_version", "kind", "rule_version", "as_of", "built_at", "trading_calendar", "macro", "bond", "errors"}
     if not isinstance(value, dict) or set(value) != allowed or value["schema_version"] != 1 or value["kind"] != "touzi-investment-v1" or value["rule_version"] != "yield-trend-v1":
         raise ValueError("投资环境格式错误")
-    if value["trading_calendar"] != CALENDAR or value["errors"] != []:
+    if not valid_calendar(value["trading_calendar"], value["as_of"]) or value["errors"] != []:
         raise ValueError("日历未核验或生产者报告错误")
     macro, bond = value["macro"], value["bond"]
     if not isinstance(macro, dict) or set(macro) != {"score", "position", "computed_at", "status"} or macro["status"] != "ok":

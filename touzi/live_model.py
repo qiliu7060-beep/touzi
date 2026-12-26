@@ -11,7 +11,7 @@ import pandas as pd
 
 from .plans import evaluate_sell
 from .portfolio import load_fees
-from .market_calendar import CALENDAR, market_clock, model_expiry
+from .market_calendar import CALENDAR, market_clock, model_expiry, valid_calendar
 from .financial_coverage import financial_coverage
 
 MODEL_VERSION = "touzi-live-v2"
@@ -46,7 +46,7 @@ def _validate_export_model(model, expected_codes, now):
     built, expires, quote = map(stamp, (model["built_at"], model["expires_at"], model["quote_at"]))
     duration = timedelta(hours=36)
     if "trading_calendar" in model:
-        require(model["trading_calendar"] == CALENDAR and market_clock(now) is not None)
+        require(valid_calendar(model["trading_calendar"], built.astimezone(ZoneInfo("Asia/Shanghai")).date()) and valid_calendar(model["trading_calendar"], model["as_of"]) and market_clock(now) is not None)
         require(expires == model_expiry(built, quote) and market_clock(built)["quote_day"] == quote.date())
     else:
         require(expires <= built + duration)

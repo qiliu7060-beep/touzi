@@ -29,6 +29,9 @@ def validate_folder(folder):
     manifest = json.loads(raw)
     if manifest.get("schema_version") != 1 or manifest.get("kind") != "touzi-close-v1":
         raise ValueError("清单版本错误")
+    from touzi.market_calendar import valid_calendar
+    if not valid_calendar(manifest.get("trading_calendar"), manifest["score_date"]):
+        raise ValueError("收盘清单日历未核验")
     validate_close_time(manifest["score_date"], manifest["quote_at"], manifest["built_at"])
     validate_counts(manifest["universe"], len(manifest["index"]))
     files, codes = {"close-scores.json": raw}, set()

@@ -77,7 +77,7 @@ export function validateCloseManifest(value: unknown, now = Date.now()): CloseMa
   const data = closeObject(value);
   requireClose(data.schema_version === 1 && data.kind === CLOSE_KIND);
   const day = closeDay(data.score_date), built = closeStamp(data.built_at);
-  requireClose(Number.isFinite(now) && built <= now + 60000 && validCalendar(data.trading_calendar));
+  requireClose(Number.isFinite(now) && built <= now + 60000 && validCalendar(data.trading_calendar, day));
   const clock = marketClock(Date.parse(day + 'T16:00:00+08:00'), data.trading_calendar);
   requireClose(clock && clock.open && clock.day === day, '收盘日期不在已核验交易日历内');
   closedQuote(data.quote_at, day, built);

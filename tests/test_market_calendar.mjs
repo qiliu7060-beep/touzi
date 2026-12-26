@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { MARKET_CALENDAR, calendarQuoteFresh, calendarModelExpiry, closedBaseline, marketClock } from '../scripts/market-calendar.mjs';
+import { MARKET_CALENDAR, MARKET_CALENDAR_ARCHIVES, validCalendar, calendarQuoteFresh, calendarModelExpiry, closedBaseline, marketClock } from '../scripts/market-calendar.mjs';
 const stamp = value => Date.parse(value + '+08:00');
 const cases = [
   ['2026-10-24T10:00:00','2026-10-23T16:15:00','closed'],
@@ -26,7 +26,13 @@ const cases = [
   ['2026-10-08T09:30:00','2026-09-30T16:15:00',null],
   ['2026-10-10T10:00:00','2026-10-09T16:15:00','closed'],
   ['2026-02-23T10:00:00','2026-02-13T16:15:00','closed'],
-  ['2027-01-01T10:00:00','2026-12-31T16:15:00',null],
+  ['2027-01-01T10:00:00','2026-12-31T16:15:00','closed'],
+  ['2027-01-04T09:29:59','2026-12-31T16:15:00','closed'],
+  ['2027-01-04T09:30:00','2026-12-31T16:15:00',null],
+  ['2027-01-04T09:31:00','2027-01-04T09:30:00','trading'],
+  ['2027-01-04T16:15:00','2027-01-04T16:00:00','closed'],
+  ['2027-02-14T10:00:00','2027-02-04T16:15:00','closed'],
+  ['2028-01-01T10:00:00','2027-12-31T16:15:00',null],
   ['2026-10-25T20:00:00','2026-10-22T16:15:00',null],
   ['2026-10-26T10:00:00','2026-10-26T10:02:00',null]
 ];
@@ -42,6 +48,13 @@ assert.equal(calendarModelExpiry(built,quote,MARKET_CALENDAR),stamp('2026-10-26T
 assert.equal(closedBaseline(built,quote,stamp('2026-10-25T20:00:00'),MARKET_CALENDAR),true);
 assert.equal(closedBaseline(built,quote,stamp('2026-10-26T09:30:00'),MARKET_CALENDAR),false);
 assert.equal(closedBaseline(stamp('2026-10-25T23:00:00'),quote,stamp('2026-10-25T20:00:00'),MARKET_CALENDAR),false);
+const old = MARKET_CALENDAR_ARCHIVES[0];
+assert.ok(validCalendar(old, '2026-12-31'));
+assert.equal(validCalendar(old,'2027-01-04'),false);
+assert.equal(validCalendar({...old,closures:[]}),false);
+assert.equal(calendarModelExpiry(stamp('2026-12-31T20:00:00'),'2026-12-31T16:15:00+08:00',old),stamp('2027-01-04T09:30:00'));
+assert.equal(closedBaseline(stamp('2026-12-31T20:00:00'),'2026-12-31T16:15:00+08:00',stamp('2027-01-01T10:00:00'),old),true);
+assert.equal(marketClock(stamp('2028-01-01T10:00:00'),MARKET_CALENDAR),null);
 // 直接执行两套浏览器实际时间入口，独立仓库也必须测到自身运行时。
 const browserPaths = [...new Set([
   new URL('../public/legacy/app.js', import.meta.url).pathname,
@@ -54,6 +67,9 @@ for (const path of browserPaths) {
     ['2026-10-23', '2026-10-23T23:51:22+08:00', [
       ['2026-10-25T20:00:00', true], ['2026-10-26T09:29:59', true],
       ['2026-10-26T09:30:00', false], ['2027-01-01T10:00:00', false],
+    ]],
+    ['2026-12-31', '2026-12-31T20:00:00+08:00', [
+      ['2027-01-01T10:00:00', true], ['2027-01-04T09:29:59', true], ['2027-01-04T09:30:00', false],
     ]],
     ['2026-09-30', '2026-09-30T17:23:00+08:00', [
       ['2026-10-07T12:00:00', true], ['2026-10-08T09:30:00', false],

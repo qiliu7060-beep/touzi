@@ -21,12 +21,22 @@
   'use strict';
   // MARKET_CALENDAR_START (generated)
 // 日历常量由 scripts/sync_live_runtime.py 从经核验公告数据生成。
-const MARKET_CALENDAR = {"version":"cn-a-2026-v1","start":"2026-01-01","end":"2026-12-31","exchanges":["SSE","SZSE","BSE"],"sources":["https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml","https://www.szse.cn/disclosure/notice/general/t20251222_618087.html","https://www.bse.cn/important_news/200027428.html"],"closures":[["2026-01-01","2026-01-04"],["2026-02-15","2026-02-23"],["2026-04-04","2026-04-06"],["2026-05-01","2026-05-05"],["2026-06-19","2026-06-21"],["2026-09-25","2026-09-27"],["2026-10-01","2026-10-07"]]};
+const MARKET_CALENDAR = {"version":"cn-a-2026-2027-v1","start":"2026-01-01","end":"2027-12-31","exchanges":["SSE","SZSE","BSE"],"sources":["https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml","https://www.szse.cn/disclosure/notice/general/t20251222_618087.html","https://www.bse.cn/important_news/200027428.html","https://www.sse.com.cn/disclosure/announcement/general/c/c_20261223_10841920.shtml","https://www.szse.cn/English/services/trading/calendar/","https://www.bse.cn/important_news/200030305.html"],"closures":[["2026-01-01","2026-01-04"],["2026-02-15","2026-02-23"],["2026-04-04","2026-04-06"],["2026-05-01","2026-05-05"],["2026-06-19","2026-06-21"],["2026-09-25","2026-09-27"],["2026-10-01","2026-10-07"],["2027-01-01","2027-01-03"],["2027-02-05","2027-02-13"],["2027-04-03","2027-04-05"],["2027-05-01","2027-05-05"],["2027-06-09","2027-06-09"],["2027-09-15","2027-09-15"],["2027-10-01","2027-10-07"]]};
+const MARKET_CALENDAR_ARCHIVES = [{"version":"cn-a-2026-v1","start":"2026-01-01","end":"2026-12-31","exchanges":["SSE","SZSE","BSE"],"sources":["https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml","https://www.szse.cn/disclosure/notice/general/t20251222_618087.html","https://www.bse.cn/important_news/200027428.html"],"closures":[["2026-01-01","2026-01-04"],["2026-02-15","2026-02-23"],["2026-04-04","2026-04-06"],["2026-05-01","2026-05-05"],["2026-06-19","2026-06-21"],["2026-09-25","2026-09-27"],["2026-10-01","2026-10-07"]]}];
 const DAY_MS = 86400000;
 const OFFSET_MS = 28800000;
 /** @param {unknown} value */
-function validCalendar(value) {
-  return JSON.stringify(value) === JSON.stringify(MARKET_CALENDAR);
+function validCalendar(value, day = null) {
+  const match = [MARKET_CALENDAR, ...MARKET_CALENDAR_ARCHIVES].find(item => JSON.stringify(value) === JSON.stringify(item));
+  return !!match && (day === null || typeof day === 'string' && day >= match.start && day <= match.end);
+}
+// 历史日历只核验证据版本；跨年计算统一由最新已核验日历负责。
+function calendarRuntime(calendar) {
+  return validCalendar(calendar) ? MARKET_CALENDAR : calendar;
+}
+function calendarEvidenceMatches(value, runtime, day) {
+  return validCalendar(runtime) ? validCalendar(value, day)
+    : !!value && JSON.stringify(value) === JSON.stringify(runtime) && typeof day === 'string' && day >= value.start && day <= value.end;
 }
 /** @param {string} day */
 function tradingDay(day) {
@@ -73,7 +83,7 @@ function calendarQuoteFresh(quote, now, calendar) {
 }
 /** @param {number} built @param {string} quoteAt @param {unknown} calendar */
 function calendarModelExpiry(built, quoteAt, calendar) {
-  if (!validCalendar(calendar) || !marketClock(built, calendar)) return null;
+  if (!Number.isFinite(built) || !validCalendar(calendar, new Date(built + OFFSET_MS).toISOString().slice(0, 10)) || !marketClock(built, calendar)) return null;
   // 只有生成时已核验的完整收盘基线才能跨休市；盘中模型仍保留36小时上限。
   if (calendarQuoteFresh({price:1,quote_ts:quoteAt}, built, calendar) !== 'closed') return built + 36 * 3600000;
   const day = new Date(Date.parse(quoteAt) + OFFSET_MS).toISOString().slice(0, 10);
@@ -511,6 +521,7 @@ function closeSelectionDatesHTML(entry, snapshot) {
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
 function closeExpectedDate(calendar, now, calendarCheck) {
   if (!calendar || calendarCheck && !calendarCheck(calendar)) return null;
+  calendar = calendarRuntime(calendar);
   const local = new Date(now + 28800000);
   let day = local.toISOString().slice(0, 10);
   if (day < calendar.start || day > calendar.end || !Array.isArray(calendar.closures)) return null;
@@ -597,6 +608,7 @@ function validateCloseBrowserPayload(payload, now) {
       || !Array.isArray(payload.index) || !payload.index.length || payload.index.length > 10000 || !payload.entries || Array.isArray(payload.entries)) {
     throw new Error('收盘评分格式或日期未通过核验');
   }
+  if (!validCalendar(payload.trading_calendar, payload.score_date)) throw new Error('收盘评分日历未通过核验');
   validateCloseMacroBasis(payload);
   const seen = new Set();
   payload.index.forEach(item => {
@@ -1114,7 +1126,8 @@ function investmentAllocation(text, position, score, factor) {
 }
 function validateInvestment(value, now, calendar) {
   const fail=()=>{throw new Error('投资环境数据未通过核验');};
-  if (!value || value.schema_version!==1 || value.kind!=='touzi-investment-v1' || value.rule_version!=='yield-trend-v1' || JSON.stringify(value.trading_calendar)!==JSON.stringify(calendar)) fail();
+  if (!value || value.schema_version!==1 || value.kind!=='touzi-investment-v1' || value.rule_version!=='yield-trend-v1' || !calendarEvidenceMatches(value.trading_calendar,calendar,value.as_of)) fail();
+  calendar = calendarRuntime(calendar);
   const keys=(x,list)=>x && Object.keys(x).sort().join('|')===list.split(',').sort().join('|');
   if(!keys(value,'schema_version,kind,rule_version,as_of,built_at,trading_calendar,macro,bond,errors') || !Array.isArray(value.errors) || value.errors.length) fail();
   const time=x=> typeof x==='string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(x) && Number.isFinite(Date.parse(x)) && Date.parse(x)<=now+60000;
@@ -1272,6 +1285,7 @@ function investmentContextProjection(value) {
 }
 // 结构/新鲜度检查可在每次渲染时执行；摘要仅在接受网络版本时检查一次。
 function inspectInvestmentContext(value, now, calendar) {
+  calendar = calendarRuntime(calendar);
   if (!macroContextKeys(value, ['schema_version','kind','rule_version','formula_version','input_policy','snapshot_id','as_of','built_at','trading_calendar','macro','bond','errors',...(Object.hasOwn(value || {},'score_basis') ? ['score_basis'] : [])])
       || value.schema_version !== 2 || value.kind !== 'touzi-investment-v2'
       || !['touzi-macro-v1','touzi-macro-v2-liquidity'].includes(value.formula_version) || value.input_policy !== 'upstream-observed-live'
@@ -1355,6 +1369,7 @@ function canonicalInvestmentContext(value) {
   return JSON.stringify(transform(unsigned));
 }
 async function validateInvestmentContext(value, now, calendar, cryptoProvider = globalThis.crypto) {
+  calendar = calendarRuntime(calendar);
   const checked = inspectInvestmentContext(value, now, calendar);
   if (!cryptoProvider?.subtle) macroContextFail();
   const digest = await cryptoProvider.subtle.digest('SHA-256', new TextEncoder().encode(canonicalInvestmentContext(value)));
@@ -1604,6 +1619,7 @@ function marketReferenceStamp(value, now) {
     && marketReferenceDate(value.slice(0, 10)) && Number(value.slice(11, 13)) < 24 && Number(value.slice(14, 16)) < 60 && Number(value.slice(17, 19)) < 60 && Date.parse(value) <= now + 60000;
 }
 function marketReferenceDay(now, calendar) {
+  calendar = calendarRuntime(calendar);
   const local = new Date(now + 28800000), today = local.toISOString().slice(0, 10);
   if (!calendar || today < calendar.start || today > calendar.end || !Array.isArray(calendar.closures)) return null;
   let stamp = Date.parse(today + 'T12:00:00Z');
@@ -1635,7 +1651,7 @@ async function validateMarketEnvironment(value, now, calendar, cryptoProvider = 
   if (!keys(value, 'schema_version,kind,rule_version,snapshot_id,as_of,built_at,trading_calendar,status,classification,evidence,sources,errors')
     || value.schema_version !== 1 || value.kind !== 'touzi-market-environment-v1' || value.rule_version !== 'market-regimes-20-60-v1'
     || !/^[a-f0-9]{64}$/.test(value.snapshot_id) || !marketReferenceDate(value.as_of) || !marketReferenceStamp(value.built_at, now)
-    || JSON.stringify(value.trading_calendar) !== JSON.stringify(calendar) || !marketReferenceDay(now, calendar)
+    || !calendarEvidenceMatches(value.trading_calendar, calendar, value.as_of) || !marketReferenceDay(now, calendar)
     || marketReferenceDay(Date.parse(value.as_of + 'T16:00:00+08:00'), calendar) !== value.as_of
     || Date.parse(value.built_at) < Date.parse(value.as_of + 'T15:00:00+08:00')
     || value.as_of > marketReferenceDay(now, calendar) || !Array.isArray(value.errors) || value.errors.length) marketReferenceFail();

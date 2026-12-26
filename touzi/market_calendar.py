@@ -5,7 +5,21 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Shanghai")
-CALENDAR = json.loads((Path(__file__).resolve().parents[1] / "config/trading-calendar.json").read_text(encoding="utf-8"))
+_CONFIG = Path(__file__).resolve().parents[1] / "config"
+CALENDAR = json.loads((_CONFIG / "trading-calendar.json").read_text(encoding="utf-8"))
+CALENDAR_ARCHIVES = tuple(json.loads(path.read_text(encoding="utf-8"))
+                          for path in sorted(_CONFIG.glob("trading-calendar-*.json")))
+
+
+def valid_calendar(value, day=None):
+    """历史资产必须匹配原公告版本；时钟独立使用最新已核验连续日历。"""
+    if not isinstance(value, dict) or value not in (CALENDAR, *CALENDAR_ARCHIVES):
+        return False
+    if day is None:
+        return True
+    text = day.isoformat() if hasattr(day, "isoformat") else day
+    return isinstance(text, str) and value["start"] <= text <= value["end"]
+
 
 
 def trading_day(day):

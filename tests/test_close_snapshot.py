@@ -82,7 +82,9 @@ class CloseSnapshotTests(unittest.TestCase):
         self.assertEqual(str(close_target(datetime(2026, 10, 26, 10, tzinfo=TZ))), "2026-10-23")
         self.assertEqual(str(close_target(datetime(2026, 10, 26, 15, tzinfo=TZ))), "2026-10-26")
         self.assertEqual(str(close_target(datetime(2026, 10, 5, 12, tzinfo=TZ))), "2026-09-30")
-        self.assertIsNone(close_target(datetime(2027, 1, 1, tzinfo=TZ)))
+        self.assertEqual(str(close_target(datetime(2027,1,1,tzinfo=TZ))),"2026-12-31")
+        self.assertEqual(str(close_target(datetime(2027,1,4,15,tzinfo=TZ))),"2027-01-04")
+        self.assertIsNone(close_target(datetime(2028,1,1,tzinfo=TZ)))
 
     def test_intraday_and_false_trading_day_rejected(self):
         for day, quote in (("2026-10-23", "2026-10-23T14:59:00+08:00"),

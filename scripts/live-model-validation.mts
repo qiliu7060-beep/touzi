@@ -146,7 +146,7 @@ export function validateModel(value: unknown, now: number): Model {
   const hasCalendar = calendar !== undefined;
   let validationNow = now;
   if (hasCalendar) {
-    requireValue(validCalendar(calendar) && marketClock(now, calendar) !== null);
+    requireValue(validCalendar(calendar, asOf) && validCalendar(calendar, new Date(built + 28800000).toISOString().slice(0, 10)) && marketClock(now, calendar) !== null);
     const expectedExpiry = calendarModelExpiry(built, quoteISO, calendar);
     requireValue(expectedExpiry !== null && expires === expectedExpiry);
     const atBuild = marketClock(built, calendar);

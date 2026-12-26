@@ -16,7 +16,7 @@ class PublishEligibilityTests(unittest.TestCase):
 
     def test_unknown_year_fails_closed(self):
         with self.assertRaises(ValueError):
-            publish_eligibility(datetime(2027,1,1,tzinfo=ZoneInfo('Asia/Shanghai')))
+            publish_eligibility(datetime(2028,1,1,tzinfo=ZoneInfo('Asia/Shanghai')))
 
     def test_utc_uses_shanghai_date(self):
         self.assertFalse(publish_eligibility(datetime.fromisoformat('2026-10-25T17:00:00+00:00')))

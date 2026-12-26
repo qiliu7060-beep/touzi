@@ -1,3 +1,4 @@
+import { calendarEvidenceMatches, calendarRuntime } from './market-calendar.mjs';
 // 市场环境独立于宏观评分；日终证据与个人确认分别管理。
 export const MARKET_ENVIRONMENT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/market-environment-v1.json';
 export const MARKET_REGIME_LABELS = { broad: '普涨行情（牛市）', bear: '垃圾行情（熊市）', choppy: '鸡肋行情', index: '指数行情', hot_money: '游资行情（特征候选）' };
@@ -10,6 +11,7 @@ function marketReferenceStamp(value, now) {
     && marketReferenceDate(value.slice(0, 10)) && Number(value.slice(11, 13)) < 24 && Number(value.slice(14, 16)) < 60 && Number(value.slice(17, 19)) < 60 && Date.parse(value) <= now + 60000;
 }
 export function marketReferenceDay(now, calendar) {
+  calendar = calendarRuntime(calendar);
   const local = new Date(now + 28800000), today = local.toISOString().slice(0, 10);
   if (!calendar || today < calendar.start || today > calendar.end || !Array.isArray(calendar.closures)) return null;
   let stamp = Date.parse(today + 'T12:00:00Z');
@@ -41,7 +43,7 @@ export async function validateMarketEnvironment(value, now, calendar, cryptoProv
   if (!keys(value, 'schema_version,kind,rule_version,snapshot_id,as_of,built_at,trading_calendar,status,classification,evidence,sources,errors')
     || value.schema_version !== 1 || value.kind !== 'touzi-market-environment-v1' || value.rule_version !== 'market-regimes-20-60-v1'
     || !/^[a-f0-9]{64}$/.test(value.snapshot_id) || !marketReferenceDate(value.as_of) || !marketReferenceStamp(value.built_at, now)
-    || JSON.stringify(value.trading_calendar) !== JSON.stringify(calendar) || !marketReferenceDay(now, calendar)
+    || !calendarEvidenceMatches(value.trading_calendar, calendar, value.as_of) || !marketReferenceDay(now, calendar)
     || marketReferenceDay(Date.parse(value.as_of + 'T16:00:00+08:00'), calendar) !== value.as_of
     || Date.parse(value.built_at) < Date.parse(value.as_of + 'T15:00:00+08:00')
     || value.as_of > marketReferenceDay(now, calendar) || !Array.isArray(value.errors) || value.errors.length) marketReferenceFail();

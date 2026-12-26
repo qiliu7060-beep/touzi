@@ -1,4 +1,5 @@
 import { validateStockScoreBasis, scoreBasisText } from './score-continuity.mjs';
+import { calendarRuntime, validCalendar } from './market-calendar.mjs';
 // 展示排序只复制索引，不改写不可变快照或分片身份。
 export function sortCloseIndex(index) {
   const actions = ['建仓', '接近建仓', '观望', '回避', '候选', '待核验'];
@@ -101,6 +102,7 @@ function closeSelectionDatesHTML(entry, snapshot) {
 // 收盘快照与实时价格分别管理；失败时只保留有原始日期的已核验历史结果。
 function closeExpectedDate(calendar, now, calendarCheck) {
   if (!calendar || calendarCheck && !calendarCheck(calendar)) return null;
+  calendar = calendarRuntime(calendar);
   const local = new Date(now + 28800000);
   let day = local.toISOString().slice(0, 10);
   if (day < calendar.start || day > calendar.end || !Array.isArray(calendar.closures)) return null;
@@ -187,6 +189,7 @@ export function validateCloseBrowserPayload(payload, now) {
       || !Array.isArray(payload.index) || !payload.index.length || payload.index.length > 10000 || !payload.entries || Array.isArray(payload.entries)) {
     throw new Error('收盘评分格式或日期未通过核验');
   }
+  if (!validCalendar(payload.trading_calendar, payload.score_date)) throw new Error('收盘评分日历未通过核验');
   validateCloseMacroBasis(payload);
   const seen = new Set();
   payload.index.forEach(item => {

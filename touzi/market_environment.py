@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from .market_calendar import CALENDAR, TZ, adjacent_day, trading_day
+from .market_calendar import CALENDAR, TZ, adjacent_day, trading_day, valid_calendar
 from .macro_context import snapshot_id
 
 KIND = 'touzi-market-environment-v1'
@@ -165,7 +165,7 @@ def validate_context(raw, now=None, freshness=True):
         raise ValueError('市场环境摘要或大小错误')
     day = date.fromisoformat(value['as_of'])
     built = stamp(value['built_at'])
-    if value['trading_calendar'] != CALENDAR or trading_day(day) is not True or built > now + timedelta(minutes=1) or built < datetime.combine(day, time(15), TZ):
+    if not valid_calendar(value['trading_calendar'], day) or trading_day(day) is not True or built > now + timedelta(minutes=1) or built < datetime.combine(day, time(15), TZ):
         raise ValueError('市场环境时间或日历错误')
     if value['errors'] != [] or (freshness and day != latest_close(now)):
         raise ValueError('市场环境缺数据或日期过期')

@@ -291,7 +291,7 @@ class CloseScheduleTests(unittest.TestCase):
     def test_recovery_unknown_calendar_bad_schedule_and_future_created_fail(self):
         with patch('scripts.close_batch.prior_manifest') as source:
             for created, cron, now in [
-                ('2027-01-04T09:23:00Z', '23 9 * * 1-5', instant('2027-01-04T18:00:00')),
+                ('2028-01-03T09:23:00Z', '23 9 * * 1-5', instant('2028-01-03T18:00:00')),
                 ('2026-12-11T09:23:00Z', 'bad-cron', instant('2026-12-11T18:00:00')),
                 ('2026-12-14T09:23:00Z', '23 9 * * 1-5', instant('2026-12-11T18:00:00')),
                 ('bad-time', '23 9 * * 1-5', instant('2026-12-11T18:00:00')),
@@ -376,10 +376,15 @@ class CloseScheduleTests(unittest.TestCase):
             result = prepare('unused', now=instant('2026-10-02T00:17:00'), target_day=date(2026, 10, 1))
             self.assertEqual(result['status'], 'non_trading_day')
             source.assert_not_called()
+            self.assertEqual(prepare('unused', now=instant('2027-01-01T17:23:00'))['status'],'non_trading_day')
+            source.assert_not_called()
             with self.assertRaisesRegex(ValueError, '交易日历'):
-                prepare('unused', now=instant('2027-01-01T17:23:00'))
+                prepare('unused', now=instant('2028-01-01T17:23:00'))
 
     def test_weekend_retained_quote_and_next_open_boundary(self):
+        recovery_window(date(2026,12,31), instant('2027-01-04T09:29:59'))
+        with self.assertRaises(ValueError):
+            recovery_window(date(2026,12,31), instant('2027-01-04T09:30:00'))
         recovery_window(date(2026, 10, 30), instant('2026-10-31T05:23:00'))
         recovery_window(date(2026, 9, 30), instant('2026-10-08T09:29:59'))
         with self.assertRaises(ValueError):

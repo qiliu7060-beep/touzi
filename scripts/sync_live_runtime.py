@@ -20,6 +20,8 @@ def main():
     calendar_source = ROOT / "webapp/lib/market-calendar.mjs"
     raw = calendar_source.read_text(encoding="utf-8")
     generated = re.sub(r"export const MARKET_CALENDAR = .*?;", "export const MARKET_CALENDAR = " + json.dumps(calendar, ensure_ascii=False, separators=(",", ":")) + ";", raw, count=1)
+    archives = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((ROOT / "config").glob("trading-calendar-*.json"))]
+    generated = re.sub(r"export const MARKET_CALENDAR_ARCHIVES = .*?;", lambda _: "export const MARKET_CALENDAR_ARCHIVES = " + json.dumps(archives, ensure_ascii=False, separators=(",", ":")) + ";", generated, count=1)
     if args.check:
         if raw != generated:
             errors.append("Calendar constant differs from verified config")

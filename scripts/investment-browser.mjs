@@ -1,4 +1,5 @@
 import { validateScoreBasis, scoreBasisText } from './score-continuity.mjs';
+import { calendarEvidenceMatches, calendarRuntime } from './market-calendar.mjs';
 // 同时用于静态站、云端与确定性金额测试；不读取个人台账。
 export const INVESTMENT_SOURCE = 'https://raw.githubusercontent.com/qiliu7060-beep/touzi/close-data/investment-context.json';
 // 仅格式化展示；原始时间戳继续用于新鲜度、版本校验及悬停提示。
@@ -23,7 +24,8 @@ export function investmentAllocation(text, position, score, factor) {
 }
 export function validateInvestment(value, now, calendar) {
   const fail=()=>{throw new Error('投资环境数据未通过核验');};
-  if (!value || value.schema_version!==1 || value.kind!=='touzi-investment-v1' || value.rule_version!=='yield-trend-v1' || JSON.stringify(value.trading_calendar)!==JSON.stringify(calendar)) fail();
+  if (!value || value.schema_version!==1 || value.kind!=='touzi-investment-v1' || value.rule_version!=='yield-trend-v1' || !calendarEvidenceMatches(value.trading_calendar,calendar,value.as_of)) fail();
+  calendar = calendarRuntime(calendar);
   const keys=(x,list)=>x && Object.keys(x).sort().join('|')===list.split(',').sort().join('|');
   if(!keys(value,'schema_version,kind,rule_version,as_of,built_at,trading_calendar,macro,bond,errors') || !Array.isArray(value.errors) || value.errors.length) fail();
   const time=x=> typeof x==='string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(x) && Number.isFinite(Date.parse(x)) && Date.parse(x)<=now+60000;
@@ -181,6 +183,7 @@ export function investmentContextProjection(value) {
 }
 // 结构/新鲜度检查可在每次渲染时执行；摘要仅在接受网络版本时检查一次。
 export function inspectInvestmentContext(value, now, calendar) {
+  calendar = calendarRuntime(calendar);
   if (!macroContextKeys(value, ['schema_version','kind','rule_version','formula_version','input_policy','snapshot_id','as_of','built_at','trading_calendar','macro','bond','errors',...(Object.hasOwn(value || {},'score_basis') ? ['score_basis'] : [])])
       || value.schema_version !== 2 || value.kind !== 'touzi-investment-v2'
       || !['touzi-macro-v1','touzi-macro-v2-liquidity'].includes(value.formula_version) || value.input_policy !== 'upstream-observed-live'
@@ -264,6 +267,7 @@ export function canonicalInvestmentContext(value) {
   return JSON.stringify(transform(unsigned));
 }
 export async function validateInvestmentContext(value, now, calendar, cryptoProvider = globalThis.crypto) {
+  calendar = calendarRuntime(calendar);
   const checked = inspectInvestmentContext(value, now, calendar);
   if (!cryptoProvider?.subtle) macroContextFail();
   const digest = await cryptoProvider.subtle.digest('SHA-256', new TextEncoder().encode(canonicalInvestmentContext(value)));
